@@ -26,16 +26,19 @@ default image. Every theory the file imports, directly or indirectly, that this 
 contain is checked from source each time the file is opened, and again after it changes. The
 server builds no heap on its own: which theories go into a heap is your decision.
 
-- Put the theories you are not going to change for a while into a heap: give them their own
-  directory with a ROOT file, build it with `isabelle_build_heap`, import them qualified
-  (`"<Session>.<Theory>"`), and open the files that use them on it (`heap_session`).
-- Keep the theories you are still changing out of the heap. They are checked in the file's session,
-  where an edit re-checks only what follows it.
-- When a theory of the heap has to change after all, move it out of the heap and rebuild the heap;
-  do not rebuild the heap after every edit. When more theories have become stable, move them in and
-  rebuild it once.
+- Decide for the short term. A theory you will not change during your next several checks belongs
+  in the heap, even if you expect to change it later: every session you start until then is spared
+  checking it again. Give the heap's theories their own directory with a ROOT file, build it with
+  `isabelle_build_heap`, import them qualified (`"<Session>.<Theory>"`), and open the files that use
+  them on it (`heap_session`).
+- Keep only the theories you are changing now, or are about to change, out of the heap. They are
+  checked in the file's session, where an edit re-checks only what follows it.
+- When you are about to change a theory of the heap, move it (and the theories of the heap that
+  import it) out and rebuild the heap once; do not rebuild the heap after every edit. When the
+  theories you were changing are done for now, move them in and rebuild it once. The heap follows
+  what you are working on, not what is final.
 - A file whose open takes more than a minute, or whose start times out, imports large theories
-  that no heap contains: put the stable ones into a heap.
+  that no heap contains: put those you will not touch in the next checks into a heap.
 - When a new session checks an imported theory from source again although it has not changed
   since a session last checked it, the next result says so in `heap_note` and names it. Decide
   whether you will change it soon; if not, move it into the heap.
