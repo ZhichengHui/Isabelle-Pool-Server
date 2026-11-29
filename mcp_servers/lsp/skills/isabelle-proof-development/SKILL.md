@@ -19,13 +19,28 @@ Load a tool with ToolSearch when a rule calls for it; its description says how t
 | `isabelle_fill_sorries`, `isabelle_fill_status` | run sledgehammer on every `sorry` of the file on the server; collect a running job |
 | `isabelle_query` | run `find_theorems`, `find_consts`, `thm`, `term`, … on the file |
 
-## Rules
+## Heaps
 
-Theories the file imports (of its own directory or of the project's sessions) are built into a
-heap by the server, in the background, before the file's session starts. While that runs, a tool
-call on the file answers `building_import_heap` with the progress: work on something else and call
-again a minute or two later. Do not build heaps yourself for this. If the build fails, the result
-is `import_heap_failed` with the end of the build log: fix the imported theory it names.
+A file's session starts on one heap: the one you open the file on (`heap_session`), or else the
+default image. Every theory the file imports, directly or indirectly, that this heap does not
+contain is checked from source each time the file is opened, and again after it changes. The
+server builds no heap on its own: which theories go into a heap is your decision.
+
+- Put the theories you are not going to change for a while into a heap: give them their own
+  directory with a ROOT file, build it with `isabelle_build_heap`, import them qualified
+  (`"<Session>.<Theory>"`), and open the files that use them on it (`heap_session`).
+- Keep the theories you are still changing out of the heap. They are checked in the file's session,
+  where an edit re-checks only what follows it.
+- When a theory of the heap has to change after all, move it out of the heap and rebuild the heap;
+  do not rebuild the heap after every edit. When more theories have become stable, move them in and
+  rebuild it once.
+- A file whose open takes more than a minute, or whose start times out, imports large theories
+  that no heap contains: put the stable ones into a heap.
+- When a new session checks an imported theory from source again although it has not changed
+  since a session last checked it, the next result says so in `heap_note` and names it. Decide
+  whether you will change it soon; if not, move it into the heap.
+
+## Rules
 
 1. `isabelle_open` the file. After every edit, check it with `isabelle_diagnostic_messages`. After
    an edit of a project theory the file imports, the next call reopens the file with the new version

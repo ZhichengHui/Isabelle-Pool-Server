@@ -11,7 +11,7 @@ D-Bus: a logind session, a user service). When it does:
   ``systemd-run --scope`` execs the command, so the prover keeps the pid Isabelle and the
   server know; a prover the kernel kills for the limit is found by the existing death
   check and reported ``prover_died``;
-- every ``isabelle build`` (heap pool, import heaps, big-step) runs in a scope with
+- every ``isabelle build`` (heap pool, big-step) runs in a scope with
   ``MemoryMax`` = ISABELLE_BUILD_MEMORY_MAX (32G) (``build_prefix``).
 
 All these scopes are put into one slice of this server (``ips_pool_<port>.slice``), whose

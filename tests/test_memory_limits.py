@@ -11,7 +11,7 @@ import pytest
 
 from server.app.core.config import Heap, Memory
 from server.app.services import build_process, cgroup_scope, memory_guard as mg
-from server.app.services import heap_pool as hp, import_heap as ih
+from server.app.services import heap_pool as hp
 from server.app.services.memory_guard import MemoryGuard, annotate_report, memory_kind_since
 
 GB = 2**30
@@ -253,11 +253,9 @@ def test_the_slice_usage_counts_for_the_admission_gate(tmp_path, monkeypatch, sc
     assert mon._read_used() == 2 * GB
 
 
-def test_heap_pool_and_import_heap_builds_share_one_bound(tmp_path, monkeypatch):
-    """6 builds asked at once (3 heap-pool, 3 import-heap) with the bound 4: at most 4 run."""
+def test_heap_pool_builds_share_one_bound(tmp_path, monkeypatch):
+    """6 heap-pool builds asked at once with the bound 4: at most 4 run."""
     monkeypatch.setattr(Heap, "MAX_CONCURRENT_BUILDS", 4)
-    monkeypatch.setattr(Heap, "STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(ih, "BUILDER", ih.Builder(isabelle="isabelle"))
     running, peak = [0], [0]
 
     async def fake_run(cmd, log_path, timeout_s=None, env=None, on_start=None):
@@ -269,20 +267,16 @@ def test_heap_pool_and_import_heap_builds_share_one_bound(tmp_path, monkeypatch)
 
     monkeypatch.setattr(build_process, "run", fake_run)
     pool = hp.HeapPool(state_dir=str(tmp_path / "heap_state"), allowed_roots=[str(tmp_path)])
-    projects, plans = [], []
-    for i in range(3):
+    projects = []
+    for i in range(6):
         proj = tmp_path / f"p{i}"
         proj.mkdir()
         (proj / f"T{i}.thy").write_text(f"theory T{i} imports Main begin end\n")
         projects.append(str(proj))
-        plans.append(ih.plan([str(proj / f"T{i}")], "HOL", []))
 
     async def run():
-        heap_builds = [pool.build("g", p, session_name=f"S_t{i}") for i, p in enumerate(projects)]
-        for p in plans:
-            ih.BUILDER._start(p)
-        await asyncio.gather(*heap_builds, return_exceptions=True)
-        await asyncio.gather(*(j.task for j in ih.BUILDER._jobs.values()), return_exceptions=True)
+        await asyncio.gather(*(pool.build("g", p, session_name=f"S_t{i}")
+                               for i, p in enumerate(projects)), return_exceptions=True)
 
     asyncio.run(run())
     assert peak[0] == 4

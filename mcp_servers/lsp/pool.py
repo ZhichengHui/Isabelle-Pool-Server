@@ -38,9 +38,8 @@ from ..common import (  # noqa: F401  (is_not_found re-exported)
     SessionRegistry,
     is_not_found,
 )
-from . import idle_release, import_watch, lease_renewal
+from . import idle_release, import_watch, lease_renewal, stable_hint
 from .config import Config
-from .heap_notes import raise_if_building
 from .sibling_imports import (  # noqa: F401  (re-exported)
     master_dir_of, resolve_sibling_imports, sibling_imports as _sibling_imports,
 )
@@ -99,6 +98,9 @@ class LspPool(GymClientMixin):
         self._scratch_counts: Dict[Tuple, int] = {}
         self._scratch_lock = asyncio.Lock()
         self._retire_tasks: set = set()  # deferred closes of busy dropped sessions
+        # stable_hint.py: imported theory file -> its content digest when a new session last
+        # checked it from source
+        self._source_digests: Dict[str, str] = {}
         # What this process holds on the server (bindings + scratch; session and
         # lease kept here, never shown to the agent) — plan §2.C.
         self.registry = SessionRegistry()
@@ -163,9 +165,6 @@ class LspPool(GymClientMixin):
             theories=imports, field=field, reuse_dirty=False,
             task_group=group, heap_session=heap_session, label=label or canon, **extra,
         )
-        # 202: the server builds the image this session needs (import_heap.py); the guard
-        # returns the progress as the tool result, the next call on the file asks again
-        raise_if_building(resp)
         binding = FileBinding(
             file_path=canon,
             session_id=resp["session_id"],
@@ -176,6 +175,10 @@ class LspPool(GymClientMixin):
             import_state=watched_state,
             import_digest=import_watch.digest(watched_state),
         )
+        if not resp.get("reused", False):  # a new session: it checked its imports from source
+            binding.heap_note = stable_hint.unchanged_note(
+                stable_hint.checked_from_source(watched, heap_session, session_dirs),
+                self._source_digests)
         lease_renewal.ensure(self)
         idle_release.ensure(self)
         self.registry.register(
@@ -470,7 +473,6 @@ class LspPool(GymClientMixin):
                 **extra,
                 label=f"scratch:{task_group}:{heap_session or 'plain'}",
             )
-            raise_if_building(resp)  # the slot is given back below, like on any failure
             lease_renewal.ensure(self)
             idle_release.ensure(self)
             self.registry.register(
