@@ -244,20 +244,11 @@ def translate_http_error(  # pylint: disable=too-many-arguments
             "detail": info["detail"],
             "advice": [
                 "Starting the prover session for this file took longer than the server allows "
-                "(it was loading the file's imports from source) and was stopped. Calling again "
-                "starts over; if it happens again, tell the user."
-            ],
-        }
-    if status == 422 and error == "import_heap_failed":
-        body = info["body"] or {}
-        return {
-            "error": "import_heap_failed",
-            "session": body.get("session"),
-            "log_tail": body.get("log_tail"),
-            "advice": [
-                "Building the heap for this file's imports failed: `log_tail` is the end of "
-                "the `isabelle build` output. Fix the error in the imported theory it names; "
-                "the next call on this file builds again."
+                "(it was checking the file's imports from source: every imported theory that the "
+                "heap the file is opened on does not contain) and was stopped. Calling again starts "
+                "over. Put the imported theories you are not changing into a heap "
+                "(isabelle_build_heap) and open the file on it (heap_session); if it still happens, "
+                "tell the user."
             ],
         }
     if status == 409 and error == "image_not_current":
@@ -266,7 +257,10 @@ def translate_http_error(  # pylint: disable=too-many-arguments
             "detail": info["detail"],
             "advice": [
                 "The session image this file starts on is out of date (its sources changed "
-                "after it was built), so no session can start on it until it is rebuilt."
+                "after it was built), so no session can start on it until it is rebuilt. The "
+                "server does not rebuild it: if it is a heap you built (isabelle_build_heap), its "
+                "theories are evidently still changing, so take the changing ones out of it and "
+                "rebuild it; otherwise tell the user."
             ],
         }
     if status == 409:

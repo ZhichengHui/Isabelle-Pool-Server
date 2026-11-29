@@ -116,8 +116,10 @@ object Edit_Utils {
       Document.Node.Overlays.empty
     )
 
-  /** Prefix of the sessions the server generates for a file's imports (server/app/services/
-   *  import_heap.py): `session IPS_<hash> in "<the file's directory>" = ... + theories <siblings>`. */
+  /** Prefix of the sessions the server used to generate for a file's imports (the removed
+   *  server/app/services/import_heap.py): `session IPS_<hash> in "<dir>" = ... + theories <siblings>`.
+   *  The server generates none any more, so `document_qualifier` always gives Draft; the branch
+   *  stays until the backend is next rebuilt. */
   val GENERATED_SESSION_PREFIX = "IPS_"
 
   /** The qualifier of a document opened on the image `field`: that session for a generated one

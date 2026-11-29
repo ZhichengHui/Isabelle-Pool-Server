@@ -52,13 +52,6 @@ def make_guard(  # pylint: disable=too-many-arguments
                     ),
                     default=str,
                 )
-            except Exception as exc:  # pylint: disable=broad-exception-caught
-                # A state, not a failure, that a tool reports as its result (e.g. lsp
-                # heap_notes.HeapBuilding: the server builds the image the file needs).
-                result = getattr(exc, "agent_result", None)
-                if result is None:
-                    raise
-                return json.dumps(result, default=str)
             registry.clear_memory_failures(owner)
             try:
                 client = await get_client()

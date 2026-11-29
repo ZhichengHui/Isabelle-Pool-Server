@@ -106,8 +106,8 @@ class Heap:
     # State dir lives under the Isabelle user dir (the isabelle_user_data
     # volume in the container) so manifests survive container restarts.
     STATE_DIR: Final = os.getenv("ISABELLE_HEAP_POOL_DIR", os.path.join(_ISABELLE_USER_DIR, "heap_pool"))
-    # ONE global bound for heap-pool and import-heap builds together (heap_pool.py and
-    # import_heap.py share build_process.BUILD_SLOTS; efficiency plan D4). Default 4.
+    # ONE global bound for heap-pool builds (heap_pool.py, build_process.BUILD_SLOTS;
+    # efficiency plan D4). Default 4.
     MAX_CONCURRENT_BUILDS: Final = int(os.getenv("ISABELLE_MAX_CONCURRENT_BUILDS", "4"))
     BUILD_TIMEOUT_S: Final = float(_heap_env("BUILD_TIMEOUT_S", "3600"))
     DEFAULT_TASK_GROUP: Final = "default"

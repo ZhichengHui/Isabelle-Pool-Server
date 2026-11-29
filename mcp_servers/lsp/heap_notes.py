@@ -1,17 +1,15 @@
-"""What a tool result says about the heap a file's session needs, and helpers around it.
+"""Helpers for the notes a file's result carries about the heap its session starts on.
 
-The server builds the image a session needs before starting it (server/app/services/
-import_heap.py): while it builds, a session request answers HTTP 202 `building_import_heap` with
-its progress. `raise_if_building` turns that answer into `HeapBuilding`, which the guard returns
-as the tool's result (common/guard.py, `agent_result`): the agent reads what is being built and
-how far it is, and calls a tool on the file again later. Nothing tells it to retry at once.
-
-(Until 2026-11-23 this module advised the agent to build heaps itself with isabelle_build_heap,
-or to move sibling theories into a session; the server now does that.)
+The server does not build heaps on its own: a file's session starts on the heap it is opened on
+(`heap_session`, else the default image), and every imported theory that heap does not contain is
+checked from source when the session starts. Which theories go into a heap is the agent's choice
+(isabelle_build_heap; skill isabelle-proof-development, "Heaps"). The automatic import heaps of
+2026-11-23 (server/app/services/import_heap.py) were removed: they put theories the agent was still
+changing into a heap and rebuilt it after every edit of them.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 from .project_sessions import session_parents
 
@@ -29,38 +27,3 @@ def join_notes(*notes: Optional[str]) -> Optional[str]:
     """The notes that are there, one after the other; None when there are none."""
     present = [n for n in notes if n]
     return " ".join(present) if present else None
-
-
-class HeapBuilding(Exception):
-    """A session request answered 202: the image is being built. `agent_result` is the tool
-    result (the guard returns it as is)."""
-
-    def __init__(self, status: Dict[str, Any]):
-        super().__init__(f"building {status.get('session')}")
-        self.agent_result = building_result(status)
-
-
-def building_result(status: Dict[str, Any]) -> Dict[str, Any]:
-    """The tool result for a build in progress (status: the server's 202 body)."""
-    name = status.get("session") or "?"
-    done = status.get("sessions_built") or []
-    running = status.get("sessions_running") or []
-    elapsed = status.get("elapsed_s")
-    parts = [f"The server is building a heap for this file's imports ({name})"]
-    if running:
-        parts.append(f"now building {', '.join(running)}")
-    if done:
-        parts.append(f"done: {', '.join(done)}")
-    if elapsed is not None:
-        parts.append(f"{elapsed} s so far")
-    message = ("; ".join(parts) + ". The file opens on that heap once it is built, and its imports "
-               "are then not checked again. Work on something else meanwhile and call a tool on "
-               "this file again in a minute or two; a call before then only reports progress.")
-    return {"status": "building_import_heap", "session": name, "sessions_built": done,
-            "sessions_running": running, "elapsed_s": elapsed, "message": message}
-
-
-def raise_if_building(resp: Dict[str, Any]) -> None:
-    """Raise HeapBuilding when a session request answered "the image is being built"."""
-    if isinstance(resp, dict) and resp.get("error") == "building_import_heap":
-        raise HeapBuilding(resp)
