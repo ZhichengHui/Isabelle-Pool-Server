@@ -17,7 +17,12 @@ the transient contract. Two layers:
      keyword is allowlisted.
 
 Both sets live here so a new Isabelle version / new diagnostic is a one-line
-edit. ``validate_diagnostic_command`` raises ``ValueError`` on rejection; the
+edit. The operator can allow further leading keywords with
+``ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS`` (names separated by commas or spaces,
+read at every call; default none): for a command that a setup wants run
+transiently at the end of a file although it is not read-only, such as a
+framework's export command that writes a file (wasm_export of the Wasm
+refinement framework). The denylist still applies to such commands. ``validate_diagnostic_command`` raises ``ValueError`` on rejection; the
 Pydantic request model surfaces that as HTTP 422.
 
 Trade-off: the denylist is intentionally conservative and token-based, so a
@@ -47,6 +52,12 @@ _ALLOWED_EXPLICIT: Final = frozenset(
         "unused_thms",
     }
 )
+
+def extra_commands() -> frozenset:
+    """Leading keywords the operator allows in addition (ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS)."""
+    raw = os.getenv("ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS", "")
+    return frozenset(n for n in re.split(r"[\s,]+", raw) if n)
+
 
 # Denylist: code-execution / filesystem / setup keywords, and `axiomatization`
 # (report review 2026-10-27: a chunk that postulates an axiom and uses it is
@@ -95,7 +106,8 @@ def validate_diagnostic_command(command: str) -> str:
     if not head_match:
         raise ValueError("command must start with a diagnostic keyword")
     head = head_match.group(1)
-    if not (head in _ALLOWED_EXPLICIT or _ALLOWED_PREFIX_RE.match(head)):
+    if not (head in _ALLOWED_EXPLICIT or _ALLOWED_PREFIX_RE.match(head)
+            or head in extra_commands()):
         raise ValueError(
             f"'{head}' is not an allowed diagnostic command "
             "(expected thm/term/prop/typ/prf, or a print_*/find_* inspector)"
