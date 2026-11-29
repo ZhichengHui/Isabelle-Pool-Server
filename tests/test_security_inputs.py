@@ -134,6 +134,19 @@ def test_diagnostic_guard_allows_read_only_queries(ok):
     assert validate_diagnostic_command(ok) == ok
 
 
+def test_diagnostic_guard_extra_commands(monkeypatch):
+    cmd = 'wasm_export "prog" "/work/out/prog.wat"'
+    monkeypatch.delenv("ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS", raising=False)
+    with pytest.raises(ValueError):
+        validate_diagnostic_command(cmd)
+    monkeypatch.setenv("ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS", "foo_cmd, wasm_export")
+    assert validate_diagnostic_command(cmd) == cmd
+    with pytest.raises(ValueError):            # the denylist still applies
+        validate_diagnostic_command('wasm_export "prog" "x.wat"\nML \u20391\u203a')
+    with pytest.raises(ValueError):            # only the named keywords
+        validate_diagnostic_command('wasm_export2 "prog" "x.wat"')
+
+
 # -------------------------------------------------------- header injection
 
 # NOTE: path-like names (`../Other/Thy`, `~~/src/HOL/Foo`, `$AFP/thys/X`) are

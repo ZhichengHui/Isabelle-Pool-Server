@@ -212,8 +212,10 @@ async def isabelle_query(file_path: str, command: str) -> str:
     and return its output. Allowed command families (enforced server-side):
     thm / term / prop / typ / prf / full_prf, find_theorems / find_consts /
     find_*, and any print_* inspector (print_theorems, print_facts,
-    print_statement, print_simpset, ...). Code-executing / IO commands (ML,
-    setup, *_file, ...) are rejected. Transient: the proof script is untouched.
+    print_statement, print_simpset, ...), plus any command the server's operator
+    allows in addition (ISABELLE_DIAGNOSTIC_EXTRA_COMMANDS, for example an export
+    command that writes a file). Code-executing / IO commands (ML, setup,
+    *_file, ...) are rejected. Transient: the proof script is untouched.
     Only the query's own output is returned, and `success` and `error` concern the
     query alone: messages of the other commands of the file (warnings, output) are not
     included.
