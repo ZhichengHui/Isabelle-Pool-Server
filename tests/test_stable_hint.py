@@ -24,6 +24,7 @@ def test_the_note_names_only_theories_that_did_not_change(tmp_path):
     note = stable_hint.unchanged_note([str(a), str(b)], seen)
     assert note is not None and str(a) in note and str(b) not in note
     assert "Heaps" in note and "1 imported theory" in note
+    assert "checks it again" in note and "them" not in note
     assert stable_hint.unchanged_note([], seen) is None
 
 

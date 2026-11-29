@@ -58,10 +58,10 @@ def unchanged_note(paths: Sequence[str], seen: Dict[str, str]) -> Optional[str]:
         return None
     shown = ", ".join(same[:MAX_NAMED]) + (f" and {len(same) - MAX_NAMED} more"
                                           if len(same) > MAX_NAMED else "")
-    return (f"This file's new session checked {len(same)} imported "
-            f"{'theory' if len(same) == 1 else 'theories'} from source again although "
-            f"{'it has' if len(same) == 1 else 'they have'} not changed since a session last "
-            f"checked {'it' if len(same) == 1 else 'them'}: {shown}. If you are not going to change "
-            f"{'it' if len(same) == 1 else 'them'} soon, put {'it' if len(same) == 1 else 'them'} "
-            "into a heap and open this file on it (skill isabelle-proof-development, section "
-            "\"Heaps\"); then no session checks them again.")
+    one = len(same) == 1
+    noun, pron, have = ("theory", "it", "it has") if one else ("theories", "them", "they have")
+    return (f"This file's new session checked {len(same)} imported {noun} from source again "
+            f"although {have} not changed since a session last checked {pron}: {shown}. If you "
+            f"are not going to change {pron} soon, put {pron} into a heap and open this file on "
+            "that heap (skill isabelle-proof-development, section \"Heaps\"); then no session "
+            f"checks {pron} again.")
