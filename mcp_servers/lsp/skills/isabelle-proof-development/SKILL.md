@@ -61,12 +61,17 @@ server builds no heap on its own: which theories go into a heap is your decision
    starts, below the theory header, and candidates without `end`: otherwise they are checked on a
    fresh session instead (the result's `checked_on` says so), which takes much longer.
 4. A step must finish within 10 seconds (`timeout` 10), unless the project's skill sets another limit.
+   When the server has a step time limit, that is the limit: it stops a command of the file that
+   runs longer and reports it as an error (`error_kind` `step_timeout`), and
+   `isabelle_multi_attempt` uses it as its default `timeout`.
 5. A result with `still_running` means a command is still running after the 30 s a check waits.
-   While its `running_for_s` is below the step's limit (rule 4), check again; once it exceeds the
-   limit, replace the step at the smallest listed line with a tested alternative or `sorry` and
-   check again, before anything else. A candidate with `cancelled_memory`, or a command whose error
-   says the server's memory guard stopped it, used too much memory: replace it the same way, never
-   retry it unchanged.
+   With a server step time limit, check again: the command either finishes or the server stops it.
+   Without one: while its `running_for_s` is below the step's limit (rule 4), check again; once it
+   exceeds the limit, replace the step at the smallest listed line with a tested alternative or
+   `sorry` and check again, before anything else. A command the server stopped (its error says the
+   step time limit or the memory guard stopped it) and a candidate with `cancelled_memory` are
+   failed steps: replace them like any failed step, never retry them unchanged; a stopped command
+   is not run again until it or the text before it changes.
 6. The proof is done when `isabelle_diagnostic_messages` reports no errors and no `still_running`
    and `grep` finds no `sorry` in the file. Then run the task's batch build once, saving its output
    with `tee`. Use a batch build only for this final check and, when a change reaches many theories,

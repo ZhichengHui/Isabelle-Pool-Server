@@ -194,11 +194,11 @@ class DocumentLoadResponse(BaseModel):
     output: str | None = None
     error: str | None = None
     error_kind: str | None = Field(
-        default=None,
-        description="'memory' | 'prover_died' | None (see CommandResponse).",
-    )
+        default=None, description="'memory' | 'step_timeout' | 'prover_died' | None"
+    )  # see CommandResponse
     execution_time: float
     report: Optional[Dict[str, Any]] = None
+    step_time_limit_s: Optional[float] = None  # ISABELLE_STEP_TIME_LIMIT_S; None: no limit
 
 
 class CommandResponse(BaseModel):

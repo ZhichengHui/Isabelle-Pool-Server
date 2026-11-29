@@ -72,6 +72,9 @@ class FileBinding:
     # lower bound of when it started: PIDE keeps an unchanged command running
     # across incremental syncs).
     running_since: Dict[Tuple[Any, Any], float] = field(default_factory=dict)
+    # the server's step time limit (s) from its last load_document answer; None = no limit.
+    # With a limit, the server stops a command that runs longer and reports it failed.
+    step_time_limit_s: Optional[float] = None
     # shown once in the next result (server.py): e.g. that the file was reopened because an
     # imported theory changed (import_watch.refresh)
     heap_note: Optional[str] = None
@@ -313,6 +316,7 @@ class LspPool(GymClientMixin):
                 return True
             binding.cached_text = text
             binding.last_report = result.get("report") or {}
+            binding.step_time_limit_s = result.get("step_time_limit_s")
             running = {
                 (cmd.get("node_line"), cmd.get("kind"))
                 for cmd in binding.last_report.get("commands") or []

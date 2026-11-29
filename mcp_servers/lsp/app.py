@@ -227,7 +227,7 @@ async def isabelle_query(file_path: str, command: str) -> str:
     by the locale or named context (`thm my_locale.my_def`, `thm_oracles my_locale.my_lemma`;
     the short name gives `Undefined fact`); a block still open at the end of the file is
     inside it. While a command of the file is still running (`still_running`), the
-    query waits for it.
+    query waits for it; with a server step time limit, at most until the server stops it.
     """
     binding, _ = await _bound_synced(file_path)
     return _j(await pool.call(

@@ -1,4 +1,4 @@
-"""Soft memory limit per session (efficiency plan D2).
+"""Soft memory limit per session (efficiency plan D2), and the step time limit.
 
 Every ``Memory.GUARD_INTERVAL_S`` (5 s) the guard reads the ML heap of every open session
 WITHOUT the session's worker queue and without a worker thread of the prover: the latest
@@ -16,6 +16,13 @@ When it exceeds ``GUARD_HEAP_FRACTION`` (0.75) x the ML heap cap (``--maxheap``)
   and carries ``error_kind = "memory"`` (``annotate_report`` / ``memory_kind_since``).
 After a cancel the session is skipped until its runtime reports another garbage
 collection: until then the figures still show the memory of the cancelled work.
+
+Step time limit (``Memory.STEP_TIME_LIMIT_S``, 0 = off): in the same loop the file's
+running commands are listed by PIDE command id (``running_commands``); a command seen
+running for the limit is cancelled alone (``cancel_commands``). PIDE does not run a
+cancelled command again while it and the text before it are unchanged, and the report
+counts it failed, so every later report marks it with the reason (``annotate_report``,
+by command id) until its command is edited.
 """
 
 from __future__ import annotations
@@ -40,6 +47,13 @@ MEMORY_CANCEL_TEXT = (
     "stopped to keep the session alive (error_kind=memory). Change the command (a "
     "smaller step, a narrower simp set, a bounded search) before checking it again."
 )
+
+STEP_TIMEOUT_TEXT = (
+    "stopped by the server's step time limit: this command ran longer than {limit:.0f} s "
+    "(error_kind=step_timeout). It is not run again while it and the text before it are "
+    "unchanged: replace it (a simpler method, a smaller step, or sorry)."
+)
+ERROR_KIND_STEP_TIMEOUT = "step_timeout"
 
 
 def parse_heap(text: str) -> Dict[str, int]:
@@ -92,22 +106,25 @@ def effective_maxheap_mb(isabelle: Optional[str], default_mb: int) -> int:
 class MemoryGuard:
     """The periodic check (see the module docstring); one per server."""
 
-    def __init__(self, session_manager: Any, maxheap_mb: int,
+    def __init__(self, session_manager: Any, maxheap_mb: int,  # pylint: disable=too-many-arguments
                  fraction: float = Memory.GUARD_HEAP_FRACTION,
-                 interval_s: float = Memory.GUARD_INTERVAL_S) -> None:
+                 interval_s: float = Memory.GUARD_INTERVAL_S,
+                 step_limit_s: float = Memory.STEP_TIME_LIMIT_S) -> None:
         self.sm = session_manager
         self.maxheap_mb = maxheap_mb
         self.fraction = fraction
         self.interval_s = interval_s
         self.limit_bytes = int(maxheap_mb * fraction * 1024 * 1024)
+        self.step_limit_s = step_limit_s
         self._task: Optional[asyncio.Task] = None
         self.events: List[Dict[str, Any]] = []  # last actions, for logs/tests
 
     def start(self) -> None:
         if self._task is None and self.interval_s > 0:
-            logger.info("memory guard on: every %.0f s, limit %d MB (%.0f%% of --maxheap %d MB)",
-                        self.interval_s, self.limit_bytes // 2**20, self.fraction * 100,
-                        self.maxheap_mb)
+            logger.info("memory guard on: every %.0f s, limit %d MB (%.0f%% of --maxheap %d MB); "
+                        "step time limit %s", self.interval_s, self.limit_bytes // 2**20,
+                        self.fraction * 100, self.maxheap_mb,
+                        f"{self.step_limit_s:.0f} s" if self.step_limit_s > 0 else "off")
             self._task = asyncio.get_running_loop().create_task(self._loop())
 
     async def stop(self) -> None:
@@ -139,13 +156,14 @@ class MemoryGuard:
         for session in self._sessions():
             if getattr(session, "status", None) == SessionStatus.CLOSED:
                 continue
-            try:
-                action = self.check(session, now)
-            except Exception:  # pylint: disable=broad-exception-caught
-                logger.exception("memory guard: session %s", getattr(session, "session_id", "?"))
-                continue
-            if action:
-                actions.append(action)
+            for check in (self.check, self.check_steps):
+                try:
+                    action = check(session, now)
+                except Exception:  # pylint: disable=broad-exception-caught
+                    logger.exception("memory guard: session %s", getattr(session, "session_id", "?"))
+                    continue
+                if action:
+                    actions.append(action)
         self.events = (self.events + actions)[-50:]
         return actions
 
@@ -170,6 +188,7 @@ class MemoryGuard:
             lines = json.loads(str(backend.raw.cancel_running_commands() or "[]"))
             marked = getattr(session, "memory_cancelled_lines", None) or set()
             session.memory_cancelled_lines = marked | {int(c["line"]) for c in lines}
+            _remember(session, lines, ERROR_KIND_MEMORY)
         if not cancelled and not lines:
             return None
         session.guard_hold_gc = gc_count(stats)
@@ -179,6 +198,32 @@ class MemoryGuard:
         logger.warning("memory guard: session %s heap in use %d MB > %d MB; cancelled %d "
                        "candidate(s), commands %s", session.session_id, action["heap_in_use_mb"],
                        action["limit_mb"], cancelled, lines)
+        return action
+
+    def check_steps(self, session: Any, now: float) -> Optional[Dict[str, Any]]:
+        """The step time limit: cancel the file's commands seen running for the limit."""
+        backend = getattr(session, "backend", None)
+        if backend is None or self.step_limit_s <= 0:
+            return None
+        running = json.loads(str(backend.raw.running_commands() or "[]"))
+        # each run of a command is timed by its executions: a command run again after an
+        # edit before it keeps its id but gets new execs, so it starts again from zero
+        seen = getattr(session, "step_seen", None) or {}
+        runs = {(int(c["id"]), tuple(sorted(int(e) for e in c.get("execs") or ()))): int(c["id"])
+                for c in running}
+        seen = {key: seen.get(key, now) for key in runs}
+        session.step_seen = seen
+        over = sorted({runs[key] for key, since in seen.items() if now - since >= self.step_limit_s})
+        if not over:
+            return None
+        cancelled = json.loads(str(backend.raw.cancel_commands(",".join(map(str, over))) or "[]"))
+        if not cancelled:
+            return None
+        _remember(session, cancelled, ERROR_KIND_STEP_TIMEOUT)
+        action = {"session_id": str(session.session_id), "at": now,
+                  "step_limit_s": self.step_limit_s, "commands_cancelled": cancelled}
+        logger.warning("step time limit: session %s cancelled %s (running for %.0f s or more)",
+                       session.session_id, cancelled, self.step_limit_s)
         return action
 
     def cancel_text(self) -> str:
@@ -194,39 +239,76 @@ def _text() -> str:
         pct=round(Memory.GUARD_HEAP_FRACTION * 100), limit_mb=Memory.ML_MAXHEAP_MB)
 
 
+def _remember(session: Any, cancelled: List[Dict[str, Any]], kind: str) -> None:
+    """Record why the commands (``{id, ...}`` from the backend) were cancelled."""
+    reasons = dict(getattr(session, "cancelled_why", None) or {})
+    for c in cancelled:
+        if c.get("id") is not None:
+            reasons[int(c["id"])] = kind
+    session.cancelled_why = reasons
+
+
+def step_limit_s() -> Optional[float]:
+    """The server's step time limit in seconds; None when there is none."""
+    limit = GUARD.step_limit_s if GUARD is not None else Memory.STEP_TIME_LIMIT_S
+    return float(limit) if limit and limit > 0 else None
+
+
+def _step_text() -> str:
+    return STEP_TIMEOUT_TEXT.format(limit=step_limit_s() or 0)
+
+
 def _interrupted(cmd: Dict[str, Any]) -> bool:
     return any("interrupt" in str(m.get("text", "")).lower() for m in cmd.get("messages") or [])
 
 
-def annotate_report(session: Any, report: Optional[Dict[str, Any]], started_at: float) -> bool:
-    """Mark the commands of a document report that the guard cancelled: a failed command
-    at a cancelled line, or (cancel during this request) a failed command whose message is
-    an interrupt. Adds the guard's message, sets ``report["error_kind"] = "memory"``.
-    A cancelled line is forgotten once its command reports ``ok`` (edited, re-run); while it
-    still shows ``running`` (a report taken just before the cancel took effect) or is absent,
-    the mark stays. PIDE marks a cancelled command failed without a message of its own, so
-    the guard's message is what the client sees. Returns whether the report was marked."""
+def _add_message(cmd: Dict[str, Any], text: str) -> None:
+    msgs = list(cmd.get("messages") or [])
+    if not any(m.get("text") == text for m in msgs):
+        msgs.append({"sev": "error", "text": text})
+    cmd["messages"] = msgs
+
+
+def annotate_report(session: Any, report: Optional[Dict[str, Any]],
+                    started_at: float) -> Optional[str]:
+    """Mark the commands of a document report that the server cancelled, with the reason:
+    the memory guard or the step time limit. A failed command whose PIDE id was cancelled
+    (``cancelled_why``), a failed command at a line the memory guard cancelled, or (memory
+    cancel during this request) a failed command whose message is an interrupt gets the
+    reason's message, and ``report["error_kind"]`` is set ("memory" before "step_timeout").
+    A cancelled command is forgotten once it reports ``ok`` (edited, re-run); while it shows
+    ``running`` (a report taken just before the cancel took effect) or is absent, the mark
+    stays. PIDE marks a cancelled command failed without a message of its own, so the
+    server's message is what the client sees. Returns the error kind, or None."""
     lines = getattr(session, "memory_cancelled_lines", None) or set()
+    reasons = dict(getattr(session, "cancelled_why", None) or {})
     during = memory_kind_since(session, started_at) is not None
-    if not report or (not lines and not during):
-        return False
-    marked = False
+    if not report or (not lines and not reasons and not during):
+        return None
+    kinds = set()
     still = set(lines)
     for cmd in report.get("commands") or []:
         line = cmd.get("node_line") or cmd.get("line")
-        failed = cmd.get("status") == "failed"
-        if failed and (line in lines or (during and _interrupted(cmd))):
-            msgs = list(cmd.get("messages") or [])
-            if not any(m.get("text") == _text() for m in msgs):
-                msgs.append({"sev": "error", "text": _text()})
-            cmd["messages"] = msgs
-            marked = True
+        cid = cmd.get("id")
+        reason = reasons.get(int(cid)) if cid is not None else None
+        if cmd.get("status") == "failed":
+            if reason == ERROR_KIND_STEP_TIMEOUT:
+                _add_message(cmd, _step_text())
+                kinds.add(ERROR_KIND_STEP_TIMEOUT)
+            elif reason == ERROR_KIND_MEMORY or line in lines or (during and _interrupted(cmd)):
+                _add_message(cmd, _text())
+                kinds.add(ERROR_KIND_MEMORY)
         elif cmd.get("status") == "ok":
             still.discard(line)
+            if cid is not None:
+                reasons.pop(int(cid), None)
     session.memory_cancelled_lines = still
-    if marked:
-        report["error_kind"] = ERROR_KIND_MEMORY
-    return marked
+    session.cancelled_why = reasons
+    kind = ERROR_KIND_MEMORY if ERROR_KIND_MEMORY in kinds else (
+        ERROR_KIND_STEP_TIMEOUT if kinds else None)
+    if kind:
+        report["error_kind"] = kind
+    return kind
 
 
 def memory_kind_since(session: Any, started_at: float) -> Optional[str]:

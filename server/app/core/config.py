@@ -228,6 +228,10 @@ class Memory:
     # cancelled (cancelled_memory), else its running file commands (error_kind "memory").
     GUARD_INTERVAL_S: Final = float(os.getenv("ISABELLE_MEMORY_GUARD_INTERVAL_S", "5"))
     GUARD_HEAP_FRACTION: Final = float(os.getenv("ISABELLE_MEMORY_GUARD_HEAP_FRACTION", "0.75"))
+    # Step time limit (memory_guard.py, same loop): a command of a file seen running for
+    # STEP_TIME_LIMIT_S seconds (the guard looks every GUARD_INTERVAL_S) is cancelled and
+    # reported failed (error_kind "step_timeout"). 0 = no limit.
+    STEP_TIME_LIMIT_S: Final = float(os.getenv("ISABELLE_STEP_TIME_LIMIT_S", "0"))
     # cgroup limits (services/cgroup_scope.py, D3/D4): "auto" puts every session prover and
     # every `isabelle build` into its own systemd scope when `systemd-run --user` works at
     # start-up (else no scope and a warning); "off" never does.

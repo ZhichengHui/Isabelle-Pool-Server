@@ -176,8 +176,9 @@ async def isabelle_multi_attempt(
     `line` is 1 to the number of lines of the file plus 1; the number of lines plus 1
     appends the candidate after the end of the file (after a final `end` a candidate has no
     theory to run in), any other value is an error. Candidates run in parallel (4 at once by
-    default, the rest queued), each with its own time limit `timeout` (seconds, default 30,
-    at most 300: a larger value runs at 300 and the result says so). A candidate at a line
+    default, the rest queued), each with its own time limit `timeout` (seconds; default the
+    server's step time limit when it has one, else 30; at most 300: a larger value runs at
+    300 and the result says so). A candidate at a line
     inside a command, in the theory header, or containing `end`, `theory` or a file-loading
     command is checked on a fresh scratch session instead (slower; `checked_on` says so).
     The result is indented JSON, one entry per candidate. Per candidate:
@@ -217,7 +218,7 @@ async def isabelle_multi_attempt(
             "detail": f"line must be between 1 and {n_lines + 1}: the file has {n_lines} lines "
                       f"and line {n_lines + 1} appends the candidate at its end (got {line!r})",
         })
-    budget = float(timeout or Config.ATTEMPT_TIMEOUT)
+    budget = float(timeout or binding.step_time_limit_s or Config.ATTEMPT_TIMEOUT)
     results: List[Optional[Dict[str, Any]]] = [None] * len(candidates)
     scratch: Dict[int, str] = {}  # candidate index -> why it goes to a scratch session
     note = None
