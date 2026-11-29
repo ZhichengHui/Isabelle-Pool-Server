@@ -282,7 +282,7 @@ object Document_Utils {
       snapshot.node.commands.forall { command =>
         scala.util.Try(state.command_status(version, command)).fold(
           _ => true, // version no longer tracked -> PIDE advanced -> done
-          st => st.maybe_consolidated || st.is_failed
+          st => st.maybe_consolidated || st.is_failed || st.is_canceled
         )
       }
     }
@@ -332,6 +332,10 @@ object Document_Utils {
     def command_status_name(command: Command): String =
       scala.util.Try(state.command_status(version, command)).toOption match {
         case Some(s) if s.is_failed          => "failed"
+        // a cancelled exec (Session.cancel_exec: the server's memory guard or step time
+        // limit) is not re-run while its command and what precedes it are unchanged; it
+        // counts as failed, also in later versions of the node
+        case Some(s) if s.is_canceled        => "failed"
         case Some(s) if s.maybe_consolidated => "ok"
         case Some(s) if s.is_running         => "running"
         case Some(_)                         => "unprocessed"
@@ -355,6 +359,8 @@ object Document_Utils {
             // absolute_lines (incremental document sync), `line` IS the absolute line:
             // the replace diff has no contiguous chunk to relativize against.
             "i" -> i,
+            "id" -> command.id,
+            "canceled" -> scala.util.Try(state.command_status(version, command)).toOption.exists(_.is_canceled),
             "line" -> (if (absolute_lines) start_line else start_line - since_line + 1),
             "node_line" -> start_line,
             "kind" -> command.span.name,

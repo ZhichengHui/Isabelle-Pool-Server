@@ -150,6 +150,86 @@ def test_a_cancel_during_the_request_marks_interrupted_commands():
     assert memory_kind_since(types.SimpleNamespace(), 0.0) is None
 
 
+class StepRaw(FakeRaw):
+    """running_commands / cancel_commands of backend_memory.scala (step time limit)."""
+
+    def __init__(self, running=()):
+        super().__init__(stats(1.0))
+        self.cmds = list(running)  # {id, line, kind} running now
+        self.cancelled_ids = []
+        self.listed = 0
+
+    def running_commands(self):
+        self.listed += 1
+        return json.dumps(self.cmds)
+
+    def cancel_commands(self, ids):
+        want = {int(x) for x in ids.split(",")}
+        out = [c for c in self.cmds if c["id"] in want]
+        self.cancelled_ids += sorted(want)
+        self.cmds = [c for c in self.cmds if c["id"] not in want]
+        return json.dumps(out)
+
+
+def step_guard(sess, limit):
+    sm = types.SimpleNamespace(_lru={0: sess})
+    return MemoryGuard(sm, 16384, fraction=0.75, interval_s=5, step_limit_s=limit)
+
+
+def test_the_step_limit_cancels_only_a_command_seen_running_for_the_limit():
+    raw = StepRaw([{"id": 7, "line": 3, "kind": "by"}])
+    sess = FakeSession(raw)
+    g = step_guard(sess, 60)
+    assert g.tick(now=1000.0) == [] and g.tick(now=1030.0) == []  # first seen at 1000
+    raw.cmds.append({"id": 8, "line": 5, "kind": "by"})          # another one starts at 1055
+    assert g.tick(now=1055.0) == []
+    acts = g.tick(now=1060.0)
+    assert raw.cancelled_ids == [7] and acts[0]["commands_cancelled"] == [
+        {"id": 7, "line": 3, "kind": "by"}]
+    assert sess.cancelled_why == {7: "step_timeout"}
+    assert g.tick(now=1100.0) == []        # 8 has run 45 s only
+    g.tick(now=1115.0)
+    assert raw.cancelled_ids == [7, 8]
+    # a command that stops running and starts again later is timed from its new start
+    raw.cmds = [{"id": 9, "line": 6, "kind": "by"}]
+    g.tick(now=1200.0)
+    raw.cmds = []
+    g.tick(now=1205.0)
+    raw.cmds = [{"id": 9, "line": 6, "kind": "by"}]
+    assert g.tick(now=1210.0) == [] and g.tick(now=1265.0) == []
+    assert raw.cancelled_ids == [7, 8]
+    # run again after an edit before it (same command id, new execs): timed from zero
+    raw.cmds = [{"id": 10, "execs": [1], "line": 7, "kind": "by"}]
+    g.tick(now=1300.0)
+    raw.cmds = [{"id": 10, "execs": [2], "line": 7, "kind": "by"}]
+    assert g.tick(now=1340.0) == [] and g.tick(now=1395.0) == []
+    g.tick(now=1400.0)
+    assert raw.cancelled_ids == [7, 8, 10]
+
+
+def test_no_step_limit_lists_nothing():
+    raw = StepRaw([{"id": 7, "line": 3, "kind": "by"}])
+    g = step_guard(FakeSession(raw), 0)
+    assert g.tick(now=0.0) == [] and g.tick(now=10_000.0) == [] and raw.listed == 0
+
+
+def test_a_step_timeout_is_marked_by_command_id_in_every_report_until_the_command_is_ok():
+    sess = types.SimpleNamespace(memory_cancelled_lines=set(), cancelled_why={7: "step_timeout"})
+
+    def rep(line, status):
+        return {"commands": [
+            {"id": 3, "node_line": 1, "kind": "lemma", "status": "ok", "messages": []},
+            {"id": 7, "node_line": line, "kind": "by", "status": status, "messages": []}]}
+    first = rep(3, "failed")
+    assert annotate_report(sess, first, started_at=0.0) == "step_timeout"
+    assert first["error_kind"] == "step_timeout"
+    assert "step time limit" in first["commands"][1]["messages"][0]["text"]
+    later = rep(5, "failed")  # the same command (same PIDE id) at another line
+    assert annotate_report(sess, later, started_at=10.0) == "step_timeout"
+    assert annotate_report(sess, rep(5, "ok"), started_at=20.0) is None  # edited, runs fine
+    assert sess.cancelled_why == {}
+
+
 def _script(tmp_path, name, body):
     p = tmp_path / name
     p.write_text("#!/bin/bash\n" + body + "\n")

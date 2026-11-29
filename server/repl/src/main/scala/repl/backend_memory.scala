@@ -61,7 +61,51 @@ trait Backend_Memory { this: ReplBackend =>
         val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
         execs.foreach(session.cancel_exec)
         if (execs.isEmpty) None
-        else Some(JSON.Object("line" -> start_line, "kind" -> command.span.name))
+        else Some(JSON.Object("id" -> command.id, "line" -> start_line, "kind" -> command.span.name))
+      }
+      JSON.Format(cancelled)
+    }.getOrElse("[]")
+
+  /** The commands of the current node that are running now: JSON array of
+   *  `{id, execs, line, kind}` (`id` the PIDE command id, the same when the command is run
+   *  again after an edit before it; `execs` the ids of its current executions, new for
+   *  every run). `[]` when none runs or no theory is entered. Read-only; used by the
+   *  server's step time limit (memory_guard.py), which times each run by its execs. */
+  def running_commands(): String =
+    repl_session.with_current_node { (session, node) =>
+      val snapshot = session.snapshot(node)
+      val state = session.get_state()
+      val assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
+      val running = Backend_Attempts.command_lines(snapshot).filter { case (command, _, _) =>
+        scala.util.Try(state.command_status(snapshot.version, command)).toOption
+          .exists(s => s.is_running && !s.is_failed)
+      }
+      JSON.Format(running.map { case (command, start_line, _) =>
+        val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
+        JSON.Object("id" -> command.id, "execs" -> execs, "line" -> start_line,
+          "kind" -> command.span.name)
+      })
+    }.getOrElse("[]")
+
+  /** Cancel the running execs of the commands with the given ids (comma-separated
+   *  PIDE command ids); JSON array of `{id, line, kind}` of the commands cancelled. A
+   *  command that is not running (any more) is left alone. */
+  def cancel_commands(ids: String): String =
+    repl_session.with_current_node { (session, node) =>
+      val wanted: Set[Long] = space_explode(',', ids).flatMap(x => Value.Long.unapply(x)).toSet
+      val snapshot = session.snapshot(node)
+      val state = session.get_state()
+      val assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
+      val cancelled = Backend_Attempts.command_lines(snapshot).flatMap { case (command, start_line, _) =>
+        val running = scala.util.Try(state.command_status(snapshot.version, command)).toOption
+          .exists(s => s.is_running && !s.is_failed)
+        if (!wanted.contains(command.id) || !running) None
+        else {
+          val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
+          execs.foreach(session.cancel_exec)
+          if (execs.isEmpty) None
+          else Some(JSON.Object("id" -> command.id, "line" -> start_line, "kind" -> command.span.name))
+        }
       }
       JSON.Format(cancelled)
     }.getOrElse("[]")

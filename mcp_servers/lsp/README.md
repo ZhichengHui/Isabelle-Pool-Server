@@ -50,6 +50,15 @@ does not terminate makes every later check of the file wait the full budget unti
 it is changed. The next call reloads the file even if it is unchanged, so that it
 does not answer from the report of the timed-out load.
 
+With a server step time limit (`ISABELLE_STEP_TIME_LIMIT_S`, reported in every
+load as `step_time_limit_s`), the server stops a command of the file that runs
+longer (its memory guard loop looks every 5 s) and reports it failed with
+`error_kind` `step_timeout` and a message at its line, in every later report until
+the command changes. PIDE does not run the stopped command again while it and the
+text before it are unchanged. Then `still_running` carries no reminders (its note
+says when the server stops the command), and `isabelle_multi_attempt` takes the
+limit as its default `timeout`.
+
 **Security**: like the HTTP API it wraps, this server has NO authentication —
 the streamable-http transport binds 127.0.0.1 by default; deploy behind a
 firewall or SSH tunnel, never expose the port publicly.

@@ -11,7 +11,7 @@ from server.app.errors import ImportsNotCovered, SessionError, SessionNotFound
 from server.app.core.input_guards import validate_import_name
 from server.app.core.logging import get_logger, logging_context
 from server.app.services.import_coverage import as_header_failed, uncovered_imports
-from server.app.services.memory_guard import annotate_report, memory_kind_since
+from server.app.services.memory_guard import annotate_report, memory_kind_since, step_limit_s
 from server.app.services.theory_parsing import parse_theory_header, suggested_field
 
 from ..deps import LeasedSession, SessionManagerDep
@@ -180,19 +180,21 @@ async def load_document(
     )
     success = bool(getattr(result, "success", False)) and override is None
     error = PROVER_DIED_TEXT if override else getattr(result, "error", None)
-    # commands the memory guard cancelled (memory_guard.py): marked in the report
-    memory = annotate_report(session, (session.last_chunk_report or {}).get("report"), started)
+    # commands the memory guard or the step time limit cancelled (memory_guard.py): marked
+    # in the report with the reason
+    cancelled_kind = annotate_report(
+        session, (session.last_chunk_report or {}).get("report"), started)
     return DocumentLoadResponse(
         success=success,
         theory=session.entered_thy,
         output=getattr(result, "output", None),
         error=error,
-        error_kind=kind_for(error, session_manager, override=override)
-        or ("memory" if memory else None),
+        error_kind=kind_for(error, session_manager, override=override) or cancelled_kind,
         execution_time=float(getattr(result, "execution_time", 0.0) or 0.0),
         report=(
             (session.last_chunk_report or {}).get("report") if request.report else None
         ),
+        step_time_limit_s=step_limit_s(),
     )
 
 

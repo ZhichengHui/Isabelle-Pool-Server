@@ -30,11 +30,14 @@ isabelle_goal and isabelle_proof_state re-check only from the first changed comm
 faster than a batch build of the whole theory.
 - Trying proofs without editing the file: isabelle_multi_attempt checks several candidate proofs at \
 one line in parallel in the file's own session (from the proof state at that line, without \
-re-checking the file), each with its own time limit (default 30 s).
+re-checking the file), each with its own time limit (default: the server's step time limit, else 30 s).
 - Finding proofs: isabelle_sledgehammer runs sledgehammer on one goal (default 30 s, at most 120 s); \
 isabelle_fill_sorries runs it on every sorry of the file in the background.
 - Blocked checks: a check waits at most {Config.LOAD_TIMEOUT:.0f} s; if commands are still running \
 then, the result carries still_running with their lines.
+- Step time limit (when the server has one): a command of the file that runs longer is stopped and \
+reported failed (error_kind step_timeout, with its line); it is not run again until it or the text \
+before it changes. Replace such a step like a failed one.
 - Inspection: isabelle_query (thm, term, find_theorems, ...), local and global facts, definitions, \
 hover information; checkpoints; memory tools (isabelle_memory_status, isabelle_release_idle).
 - Memory limits: a candidate or command that makes the session's ML heap exceed 75% of its limit is \
@@ -141,6 +144,17 @@ def _attach_still_running(out: Any, file_path: Any) -> Any:
         result["heap_note"] = note
         binding.heap_note_shown = True
     if not running:
+        return dump_json(result)
+    limit = getattr(binding, "step_time_limit_s", None)
+    if limit:  # the server stops a step at its limit: no reminders, the note says when
+        result["still_running"] = running
+        result["still_running_note"] = (
+            f"The last check of this file stopped after {Config.LOAD_TIMEOUT:.0f} s because these "
+            "commands were still running: their results are missing, and the results of other "
+            f"commands may be incomplete. The server stops a command that runs longer than {limit:.0f} s "
+            "and reports it failed (error_kind step_timeout); check the file again to see whether "
+            "each one finished or was stopped."
+        )
         return dump_json(result)
     for cmd in running:
         r = reminder(cmd["running_for_s"], f"the command at line {cmd['line']} ({cmd['kind']})")
