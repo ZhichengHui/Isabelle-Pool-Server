@@ -272,6 +272,13 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "then retry."
             ],
         }
+    if status == 404 and str(info["detail"]).startswith("no heap for group"):
+        return {
+            "error": "heap_not_found",
+            "detail": info["detail"],
+            "advice": ["There is no built heap of this name in this task group, so the file was not "
+                       "opened: build it (isabelle_build_heap), or open the file without heap_session."],
+        }
     if status in (404, 410):
         return {
             "error": "session_gone",

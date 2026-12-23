@@ -11,6 +11,7 @@ import functools
 import json
 from typing import Any, Awaitable, Callable, TypeVar
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 
 from ..common import ToolNames, dump_json, make_guard
@@ -96,6 +97,13 @@ def _answer_opening(fn: _F) -> _F:
             return await fn(*args, **kwargs)
         except opening.StillOpening as e:
             return dump_json(e.info)
+        except httpx.TimeoutException as e:  # its own text is empty
+            return dump_json({
+                "error": "server_timeout",
+                "detail": f"The Isabelle Pool Server did not answer a request within "
+                          f"{Config.HTTP_TIMEOUT:.0f} s ({type(e).__name__}), so there is no result: "
+                          "the server or its gateway hangs or is overloaded. Try again once; if it "
+                          "happens again, tell the user."})
 
     return wrapper  # type: ignore[return-value]
 

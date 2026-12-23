@@ -3,6 +3,7 @@ import asyncio
 import json
 import time
 
+import httpx
 import pytest
 
 from mcp_servers.lsp import opening, server
@@ -89,3 +90,12 @@ def test_the_limit_leaves_room_for_one_check(monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(Config, "OPEN_WAIT", 10.0)
     assert opening.limit() > Config.LOAD_TIMEOUT
+
+
+def test_a_client_timeout_has_a_text():
+    @server._answer_opening
+    async def fn():
+        raise httpx.ReadTimeout("")
+
+    out = json.loads(asyncio.run(fn()))
+    assert out["error"] == "server_timeout" and "did not answer" in out["detail"]

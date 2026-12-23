@@ -63,6 +63,12 @@ def test_session_start_answers_are_translated_honestly():
     assert "does not rebuild" in out["advice"][0]
 
 
+def test_a_missing_heap_is_not_called_a_closed_session():
+    out = _translated(404, {"detail": "no heap for group 'run' (heap_session='X', project=None); build it"})
+    assert out["error"] == "heap_not_found" and "isabelle_build_heap" in out["advice"][0]
+    assert _translated(404, {"detail": "Session x not found"})["error"] == "session_gone"
+
+
 def test_unfinished_imports_fail_the_start_with_their_lines():
     from server.app.errors import SessionStartTimeout, raise_if_imports_not_finished
     text = "Session imports not finished after 120 s: /w/V2_Blk2.thy (running: line 40: by)"
