@@ -67,7 +67,7 @@ object Server_Utils {
     }
 
   /** Session start does NOT build a session image that is missing or not up to date: it fails
-   *  and names the image (check_image_current). A build inside the request can take minutes,
+   *  and names the image (start_on_current_image). A build inside the request can take minutes,
    *  bypasses the server's build gates, and runs beside a user's own `isabelle build` on the
    *  same HOME, where both write the same heap and log database (SQLITE_READONLY_DBMOVED,
    *  primary-key conflicts, a damaged build record). ISABELLE_SESSION_START_BUILD=true
@@ -76,19 +76,37 @@ object Server_Utils {
     sys.env.get("ISABELLE_SESSION_START_BUILD").map(_.trim.toLowerCase).exists(
       Set("1", "true", "yes", "on"))
 
-  /** Fail unless the image of `session` is up to date: the check Build.build_logic makes
-   *  (no_build = true), with the options and dirs Session_Start would use. */
-  private def check_image_current(session: String, options: List[String], dirs: List[String]): Unit = {
+  /** Start a session on an image that is up to date, and fail when it is not: the check
+   *  Build.build_logic makes (no_build = true), with the options and dirs Session_Start would
+   *  use. What the check read of the sources (`results.deps`) is what the session needs, too;
+   *  Session_Start.command after the check would read all of them twice more (its own
+   *  Sessions.background and Build.build), about 20 s on a large library. */
+  private def start_on_current_image(
+      server: Server,
+      session: String,
+      options: List[String],
+      dirs: List[String],
+      progress: Progress
+  ): (JSON.Object.T, (UUID.T, Headless.Session)) = {
     val opts = Options.init(prefs = Server_Commands.default_preferences,
       update = options.map(Options.Spec.make))
+    val session_dirs = dirs.map(Path.explode)
     val results = Build.build(opts, selection = Sessions.Selection.session(session),
-      build_heap = true, no_build = true, dirs = dirs.map(Path.explode))
+      build_heap = true, no_build = true, dirs = session_dirs)
     if (!results.ok) {
       error(s"Session image $session is missing or not up to date, and " +
         "ISABELLE_SESSION_START_BUILD=false forbids building it during session start. " +
         s"Build it beforehand (isabelle build -b $session), or find out why it is outdated " +
         s"(isabelle build -n -v -o build_debug $session lists the differing sources).")
     }
+    val background =
+      Sessions.Background(results.deps(session),
+        sessions_structure = Sessions.load_structure(opts, dirs = session_dirs),
+        errors = results.deps.errors).check_errors
+    val headless =
+      Headless.Resources(opts, background, server.log).start_session(progress = progress)
+    val id = UUID.random()
+    (JSON.Object("session_id" -> id.toString, "tmp_dir" -> headless.tmp_dir_name), id -> headless)
   }
 
   def start_session(server_info: Server.Info, server: Server, options: List[String], field: String = "HOL", dirs: List[String] = Nil): UUID.T = {
@@ -100,14 +118,14 @@ object Server_Utils {
 
     Isabelle_Thread.fork(name = "session_start") {
       try {
-        if (!session_start_build) check_image_current(field, options, dirs)
-        val args = Server_Commands.Session_Start.Args(
-          build = Server_Commands.Session_Build.Args(session = field, options = options, dirs = dirs)
-        )
         val (res, entry) =
-          Server_Commands.Session_Start.command(
-            args, progress = context.progress(), log = context.server.log
-          )
+          if (!session_start_build)
+            start_on_current_image(context.server, field, options, dirs, context.progress())
+          else
+            Server_Commands.Session_Start.command(
+              Server_Commands.Session_Start.Args(
+                build = Server_Commands.Session_Build.Args(session = field, options = options, dirs = dirs)),
+              progress = context.progress(), log = context.server.log)
         context.server.add_session(entry)
         result_cell.change(_ => Some(res))
       } catch {
