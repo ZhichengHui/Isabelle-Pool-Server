@@ -43,6 +43,7 @@ class Config:
     HTTP_TIMEOUT: float = env_float(_P, "HTTP_TIMEOUT", 720.0)
     # The longest a tool call waits for its file to be open and checked (opening.py). After it the
     # call answers `still_opening` with what the file waits for; opening goes on in the background.
+    # A call that saw an earlier open end has the time of one check (LOAD_TIMEOUT + 15 s) after it.
     OPEN_WAIT: float = env_float(_P, "OPEN_WAIT", 60.0)
     # Wall budget (s) for load_document syncs.
     LOAD_TIMEOUT: float = env_float(_P, "LOAD_TIMEOUT", 30.0)

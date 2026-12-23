@@ -38,6 +38,22 @@ def test_a_slow_open_answers_and_the_next_call_gets_its_result():
     asyncio.run(run())
 
 
+def test_a_check_after_a_long_open_has_its_full_time():
+    async def run():
+        pool, runs = LspPool(), []
+
+        async def work():  # the open ends just before the second call's limit; each check takes 0.08
+            runs.append(1)
+            await asyncio.sleep(0.18 if len(runs) == 1 else 0.08)
+            return len(runs)
+
+        with pytest.raises(opening.StillOpening):
+            await opening.bounded(pool, "/a.thy", work)
+        assert await opening.bounded(pool, "/a.thy", work) == 2
+
+    asyncio.run(run())
+
+
 def test_an_open_that_failed_between_two_calls_reports_its_error():
     async def run():
         pool = LspPool()

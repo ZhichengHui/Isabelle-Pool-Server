@@ -1,10 +1,11 @@
-"""Opening a file never blocks a tool call for longer than Config.OPEN_WAIT.
+"""Opening a file never blocks a tool call for longer than Config.OPEN_WAIT plus one check.
 
 Opening has many waits of different lengths (the choice of the image, a place in the pool, memory,
 the start of a prover, a lock another call holds, the first check). They run in a task of their own;
 the tool call waits for it at most OPEN_WAIT seconds and then answers what the file is waiting for
 (`still_opening`), while the task goes on. The next call on the file waits for the same task, and
-gets its error if it failed in between."""
+gets its error if it failed in between. Once that task is done, the call checks the file as it is
+now, and has the time of one check for it even when the wait used up OPEN_WAIT."""
 from __future__ import annotations
 
 import asyncio
@@ -30,9 +31,14 @@ class StillOpening(Exception):
         self.info = info
 
 
+def one_check() -> float:
+    """Seconds that a check of an open file may take until it reports."""
+    return Config.LOAD_TIMEOUT + 15.0
+
+
 def limit() -> float:
     """Never shorter than one check of the file, or no call would ever see a report."""
-    return max(Config.OPEN_WAIT, Config.LOAD_TIMEOUT + 15.0)
+    return max(Config.OPEN_WAIT, one_check())
 
 
 def stage(pool: Any, canon: str, text: str) -> None:
@@ -59,6 +65,7 @@ def _answer(pool: Any, canon: str, started: float) -> StillOpening:
 async def bounded(pool: Any, canon: str, work: Callable[[], Awaitable[Any]]) -> Any:
     """Run `work` (open and check `canon`) and return its result, or raise StillOpening."""
     deadline = time.monotonic() + limit()
+    latest = deadline + one_check()
     while canon in pool._opening:  # an earlier call's open that nobody has seen the end of
         task, started = pool._opening[canon]
         await _wait(pool, canon, task, started, deadline)
@@ -66,6 +73,7 @@ async def bounded(pool: Any, canon: str, work: Callable[[], Awaitable[Any]]) -> 
             del pool._opening[canon]
         if not task.cancelled() and task.exception() is not None:
             raise task.exception()
+        deadline = min(latest, max(deadline, time.monotonic() + one_check()))
     started = time.monotonic()
     pool._open_stage.pop(canon, None)
     task = asyncio.create_task(work())  # type: ignore[arg-type]
