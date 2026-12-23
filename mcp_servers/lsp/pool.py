@@ -39,7 +39,7 @@ from ..common import (  # noqa: F401  (is_not_found re-exported)
     SessionRegistry,
     is_not_found,
 )
-from . import heap_state, idle_release, import_watch, lease_renewal, multi_file, stable_hint
+from . import heap_state, idle_release, import_watch, lease_renewal, multi_file, opening, stable_hint
 from .config import Config
 from .sibling_imports import (  # noqa: F401  (re-exported)
     master_dir_of, resolve_sibling_imports, sibling_imports as _sibling_imports,
@@ -96,10 +96,11 @@ class LspPool(GymClientMixin):
         self._bindings: Dict[str, FileBinding] = {}
         self._bindings_lock = asyncio.Lock()
         self._creating: Dict[str, asyncio.Future] = {}  # in-flight binding creations (single-flight)
+        self._opening: Dict[str, Tuple[asyncio.Task, float]] = {}  # opening.py
+        self._open_stage: Dict[str, Tuple[str, float]] = {}  # what each open waits for
         # scratch pool: context key -> (queue of idle sessions, created count)
         self._scratch: Dict[Tuple, asyncio.Queue] = {}
-        # import digests that an edit of an imported theory replaced: a scratch session of one
-        # holds the old version and is closed instead of reused (import_watch.refresh)
+        # import digests replaced by an edit: their scratch sessions are closed (import_watch.refresh)
         self._stale_generations: set = set()
         self._scratch_counts: Dict[Tuple, int] = {}
         self._scratch_lock = asyncio.Lock()
@@ -126,13 +127,8 @@ class LspPool(GymClientMixin):
             raise FileNotFoundError(f"file not found: {canon}")
         c = await self.client()
         group = task_group or Config.DEFAULT_TASK_GROUP
-        # The session must be acquired WITH the file's own imports: gym REPL
-        # sessions only see theories from their own heap-ancestor chain, and
-        # only a theories-keyed acquire pulls extra parents (Complex_Main,
-        # "HOL-Analysis.Derivative", …) into the session's dependency context.
-        # Without this, every LSP tool call on a non-Main file ran against a
-        # session that could not resolve the file's imports ("Undefined type
-        # name" after a ~130 s doomed parent-resolution attempt).
+        # Without MULTI_FILE the session is acquired WITH the file's own imports: only a
+        # theories-keyed acquire pulls extra parents (Complex_Main, …) into its context.
         imports: Optional[List[str]] = None
         field: str = field_for(None)
         session_dirs: Tuple[str, ...] = ()
@@ -142,6 +138,7 @@ class LspPool(GymClientMixin):
         except OSError:
             text = None
         if text is not None:
+            opening.stage(self, canon, opening.SELECT)
             imports, field, session_dirs = await file_context(c, text, canon, heap_session)
             imports = imports or None
         if Config.MULTI_FILE:  # the document has the file's real imports, synced from disk
@@ -166,6 +163,7 @@ class LspPool(GymClientMixin):
         # session_dirs only when the file imports its project's sessions: every other
         # acquire is exactly what it was before (and works with clients without the key).
         extra = {"session_dirs": list(session_dirs)} if session_dirs else {}
+        opening.stage(self, canon, opening.START)
         resp = await c.acquire_session(
             theories=imports, field=field, reuse_dirty=False,
             task_group=group, heap_session=heap_session, label=label or canon, **extra,
@@ -278,7 +276,9 @@ class LspPool(GymClientMixin):
             raise FileNotFoundError(f"file not found: {canon}")
         with open(canon, encoding="utf-8") as f:
             text = f.read()
+        opening.stage(self, canon, opening.LOCK)
         async with binding.lock:
+            opening.stage(self, canon, opening.HEAP)
             await heap_state.refresh(self, binding)
             if Config.MULTI_FILE:
                 changed = await multi_file.text_changed(self, binding, text)
@@ -291,6 +291,7 @@ class LspPool(GymClientMixin):
                 return False
             extra = {"from_disk": True} if Config.MULTI_FILE else {}
             started = time.monotonic()
+            opening.stage(self, canon, opening.CHECK)
             c = await self.client()
             def load():
                 return c.load_document(

@@ -14,10 +14,10 @@ from typing import Any, Awaitable, Callable, TypeVar
 from mcp.server.fastmcp import FastMCP
 
 from ..common import ToolNames, dump_json, make_guard
-from . import heap_state
+from . import heap_state, opening
 from .config import Config
 from .reminders import reminder
-from .pool import LspPool
+from .pool import LspPool, canonical_path
 
 _INSTRUCTIONS = f"""\
 Isabelle Pool Server: checks Isabelle/HOL theory (.thy) files on warm Isabelle sessions. Use these \
@@ -35,7 +35,8 @@ re-checking the file), each with its own time limit (default: the server's step 
 - Finding proofs: isabelle_sledgehammer runs sledgehammer on one goal (default 30 s, at most 120 s); \
 isabelle_fill_sorries runs it on every sorry of the file in the background.
 - Blocked checks: a check waits at most {Config.LOAD_TIMEOUT:.0f} s; if commands are still running \
-then, the result carries still_running with their lines.
+then, the result carries still_running with their lines. A file that is not open after \
+{opening.limit():.0f} s is answered with still_opening and what it waits for: call again.
 - Step time limit (when the server has one): a command of the file that runs longer is stopped and \
 reported failed (error_kind step_timeout, with its line); it is not run again until it or the text \
 before it changes. Replace such a step like a failed one.
@@ -86,11 +87,24 @@ _guard = make_guard(
 _F = TypeVar("_F", bound=Callable[..., Awaitable[Any]])
 
 
+def _answer_opening(fn: _F) -> _F:
+    """A file that is not open in time is an answer, not a tool failure (opening.py)."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await fn(*args, **kwargs)
+        except opening.StillOpening as e:
+            return dump_json(e.info)
+
+    return wrapper  # type: ignore[return-value]
+
+
 def tool(**kw: Any) -> Callable[[_F], _F]:
     """`@mcp.tool()` + the memory guard (see TOOLS)."""
 
     def deco(fn: _F) -> _F:
-        return mcp.tool(**kw)(_guard(fn))  # type: ignore[no-any-return]
+        return mcp.tool(**kw)(_guard(_answer_opening(fn)))  # type: ignore[no-any-return]
 
     return deco
 
@@ -117,7 +131,7 @@ def synced_tool(**kw):
             file_path = kwargs.get("file_path", args[0] if args else None)
             return _attach_still_running(out, file_path)
 
-        return mcp.tool(**kw)(_guard(with_running))
+        return mcp.tool(**kw)(_guard(_answer_opening(with_running)))
 
     return deco
 
@@ -203,8 +217,17 @@ def _attach_imported_files(result: dict, entries: list) -> None:
             "check of the file continues from there.")
 
 
-async def _bound_synced(file_path: str):
-    """get_binding + sync — the preamble of every file-scoped tool."""
-    binding = await pool.get_binding(file_path)
-    reloaded = await pool.sync(binding)
-    return binding, reloaded
+async def _bound(file_path: str, *how: Any):
+    """get_binding within the time a call may wait for an open (opening.py)."""
+    return await opening.bounded(
+        pool, canonical_path(file_path), lambda: pool.get_binding(file_path, *how))
+
+
+async def _bound_synced(file_path: str, *how: Any):
+    """get_binding + sync — the preamble of every file-scoped tool, within the same time."""
+
+    async def work():
+        binding = await pool.get_binding(file_path, *how)
+        return binding, await pool.sync(binding)
+
+    return await opening.bounded(pool, canonical_path(file_path), work)

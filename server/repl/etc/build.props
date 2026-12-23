@@ -6,6 +6,7 @@ sources = \
   src/main/scala/repl/document_utils.scala \
     src/main/scala/repl/edit_utils.scala \
   src/main/scala/repl/file_sync.scala \
+  src/main/scala/repl/initial_load.scala \
   src/main/scala/repl/json_reports.scala \
   src/main/scala/repl/repl_backend.scala \
   src/main/scala/repl/backend_lifecycle.scala \

@@ -55,9 +55,21 @@ def _translated(status, body):
 
 
 def test_session_start_answers_are_translated_honestly():
-    out = _translated(504, {"error": "session_start_timeout", "detail": "took longer than 600s"})
+    out = _translated(504, {"error": "session_start_timeout", "detail": "took longer than 300s"})
     assert out["error"] == "session_start_timeout" and "gateway" not in out["advice"][0]
     assert "isabelle_build_heap" in out["advice"][0]
     out = _translated(409, {"error": "image_not_current", "detail": "Session image X ..."})
     assert out["error"] == "image_not_current" and "out of date" in out["advice"][0]
     assert "does not rebuild" in out["advice"][0]
+
+
+def test_unfinished_imports_fail_the_start_with_their_lines():
+    from server.app.errors import SessionStartTimeout, raise_if_imports_not_finished
+    text = "Session imports not finished after 120 s: /w/V2_Blk2.thy (running: line 40: by)"
+    try:
+        raise_if_imports_not_finished(RuntimeError(f"Py4JJavaError: java.lang.RuntimeException: {text}\n\tat x"))
+    except SessionStartTimeout as e:
+        assert str(e) == text
+    else:
+        raise AssertionError("not recognized")
+    raise_if_imports_not_finished(RuntimeError("something else"))
