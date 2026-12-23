@@ -49,6 +49,12 @@ object Backend_Probes {
   /** Grace added to the Isabelle-level sledgehammer timeout (the ATP budget)
    *  before the overlay is abandoned: prover start-up and result relay. */
   val SLEDGEHAMMER_GRACE_MS: Long = 15000L
+  /** Once a proof is there, how long to wait for further (maybe better) ones. */
+  val SLEDGEHAMMER_SETTLE_MS: Long = 5000L
+  def sledgehammer_proof(lines: List[String]): Boolean = lines.exists(_.contains("Try this:"))
+  val sledgehammer_enough: List[String] => Boolean = sledgehammer_proof
+  def sledgehammer_timeout(timeout_s: Int): String =
+    s"sledgehammer timed out (budget ${timeout_s}s + grace)"
   /** Budget for the memory probe (`mem_stats`): it runs in the request path
    *  after ordinary commands, so a distressed prover must cost at most this
    *  much extra, not the 20 s subgoal budget. */

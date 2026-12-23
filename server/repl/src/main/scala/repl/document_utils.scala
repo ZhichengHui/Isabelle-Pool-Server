@@ -436,6 +436,13 @@ object Document_Utils {
       } yield (snapshot, line_doc, command, start_offset)
     }
 
+  /** The last non-ignored command before `command` in its node. */
+  private def proper_command_before(snapshot: Document.Snapshot, command: Command): Option[Command] = {
+    val commands = snapshot.node.command_iterator().map(_._1).toList
+    val index = commands.indexOf(command)
+    if (index <= 0) None else commands.take(index).reverse.find(c => !c.is_ignored)
+  }
+
   /** JSON {kind, source, range} for one command; `range` omitted if the offset/range
    *  conversion fails (shouldn't — the offset comes from the node itself). */
   private def command_info_json(
@@ -507,11 +514,7 @@ object Document_Utils {
             }
           }
         val goals_after = goals(command).toList
-        val commands = snapshot.node.command_iterator().toList
-        val index = commands.indexWhere { case (c, _) => c == command }
-        val previous_command =
-          if (index <= 0) None
-          else commands.take(index).reverse.collectFirst { case (c, _) if !c.is_ignored => c }
+        val previous_command = proper_command_before(snapshot, command)
         val goals_before = previous_command.flatMap(goals).toList
         JSON.Format(JSON.Object(
           "found" -> true,
@@ -655,11 +658,17 @@ object Document_Utils {
     }
   }
 
+  /** Commands that end the proof of the goal before them. */
+  private val GOAL_CLOSING = Set("by", "sorry", "\\<proof>", "oops", ".", "..")
+
   // Overlay queries (the machinery lives in overlay_registry.scala: Overlay_Queries).
 
   /** Sledgehammer at a 1-based line via the `isabelle_pool_server_sledgehammer` overlay op
-   *  (REPL.ML). Host = the command containing the line (jEdit cursor semantics);
-   *  the op normalizes Forward-mode proof states via Proof.enter_backward, so any
+   *  (REPL.ML). The goal is the one the line is about: at a command that closes a goal
+   *  (`sorry`, `by`, …) the goal which that command has to prove, i.e. the state before it
+   *  (after it the goal is gone, or a different one of the enclosing proof is current); at
+   *  any other command (`lemma`, `have`, `apply`, …) the goal which that command leaves.
+   *  A failed `by` has no usable state, the one before it has. The op normalizes Forward-mode proof states via Proof.enter_backward, so any
    *  in-proof position works. Clean {found:false, error} when the line has no open
    *  goal. Consumed via POST .../sledgehammer_at by both MCPs. */
   def sledgehammer_at_json(
@@ -672,16 +681,20 @@ object Document_Utils {
   ): String =
     command_containing_line(session, node_name, line) match {
       case None => Json_Reports.line_query_not_found(s"no command at line $line")
-      case Some((_, _, command, _)) =>
+      case Some((snapshot, _, command, _)) =>
+        val host =
+          if (GOAL_CLOSING(command.span.name)) proper_command_before(snapshot, command).getOrElse(command)
+          else command
         val (done, content, errors) = Overlay_Queries.overlay_query(
-          session, registry, node_name, command,
+          session, registry, node_name, host,
           "isabelle_pool_server_sledgehammer_query",
           List(timeout_s.toString, subgoal.toString),
-          timeout_s.toLong * 1000L + Backend_Probes.SLEDGEHAMMER_GRACE_MS)
-        if (!done)
+          timeout_s.toLong * 1000L + Backend_Probes.SLEDGEHAMMER_GRACE_MS,
+          enough = Backend_Probes.sledgehammer_enough, settle_ms = Backend_Probes.SLEDGEHAMMER_SETTLE_MS)
+        if (!done && !Backend_Probes.sledgehammer_proof(content))
           JSON.Format(JSON.Object(
             "found" -> false,
-            "error" -> s"sledgehammer timed out (budget ${timeout_s}s + grace)"))
+            "error" -> Backend_Probes.sledgehammer_timeout(timeout_s)))
         else if (errors.nonEmpty)
           JSON.Format(JSON.Object(
             "found" -> false,
@@ -732,7 +745,7 @@ object Document_Utils {
         val error_line = results.collectFirst { case l if l.startsWith("error=") => l.stripPrefix("error=") }
         if (!done)
           JSON.Format(JSON.Object("found" -> false, "subgoals" -> subgoals,
-            "error" -> s"sledgehammer timed out (budget ${timeout_s}s + grace)"))
+            "error" -> Backend_Probes.sledgehammer_timeout(timeout_s)))
         else if (errors.nonEmpty)
           JSON.Format(JSON.Object("found" -> false, "subgoals" -> subgoals,
             "error" -> (if (errors.head.contains("Unknown proof context"))

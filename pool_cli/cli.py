@@ -596,7 +596,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("file")
     s.add_argument("command")
 
-    s = add("sh", cmd_sh, "sledgehammer the goal at LINE (or at the tip)")
+    s = add("sh", cmd_sh, "sledgehammer the goal at LINE: its `sorry` or `by`, or the step that leaves it (or at the tip)")
     s.add_argument("file")
     s.add_argument("line", type=int, nargs="?")
     s.add_argument("--subgoal", type=int, default=1)

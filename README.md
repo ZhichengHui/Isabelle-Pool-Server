@@ -158,6 +158,13 @@ curl http://localhost:8000/            # version, gateway_alive, active/busy ses
   deterministic ETA, and the patched proof text in the result. The LSP MCP wraps it as
   `isabelle_fill_sorries` / `isabelle_fill_status` / `isabelle_fill_cancel` (mcp_servers/lsp/README.md), and
   `GET /api/v1/memory` rows attribute the solvers a step spawns to its session (`sledgehammer_mb`).
+- Sledgehammer on very large libraries: Isabelle collects every background theorem before it starts a
+  prover; with hundreds of thousands of generated ones (an instruction set) no call ends in time.
+  `ISABELLE_SLEDGEHAMMER_EXCLUDE` (comma-separated session names or `Session.Theory` names, `*` at the
+  end for any rest; default empty = Isabelle's own behaviour) names the theories whose theorems are left
+  out. With it, the relevance filter is `mepo` without learning. `…/sledgehammer_at` takes the line of
+  the `sorry` / `by` that has to prove the goal or of the command that leaves it, and answers 5 s after
+  the first proof.
 - Candidate proofs in the file's session: `POST …/attempt` (`{line, candidates, timeout_s?}`) runs each
   candidate as an overlay query on the last command that ends before `line` — no text edit, no new
   session, no re-check of the text before `line`. As many candidates run at once as the session has

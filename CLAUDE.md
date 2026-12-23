@@ -83,6 +83,7 @@ The REPL backend bridges Python ↔ Scala ↔ Isabelle/ML. It uses **Py4J** for 
 - server/repl/src/main/scala/repl/backend_probes.scala - Read-only state queries (subgoals, in-proof, facts, sledgehammer, proof state) run as PIDE OVERLAY queries on the document's last command via Overlay_Queries.overlay_query (the memory probe on the first finished command) — no document edits, no ML→Scala channels; probe_transient (POST /diagnostic) is the one insertion-based probe left
 - server/repl/src/main/scala/repl/overlay_registry.scala - the session's overlay registry (every overlay query joins and leaves on its own; PIDE gets the union) and the overlay query machinery (Overlay_Queries)
 - server/repl/src/main/scala/repl/backend_attempts.scala + server/repl/src/ml/Attempt.ML - candidate proofs in the file session (POST /api/v1/sessions/{id}/attempt, LSP MCP isabelle_multi_attempt): one overlay per candidate on the last command before the line, run command by command like PIDE (reset_state + command_errors, proofs not forked), Timeout.apply_physical per candidate, overlay removed 15 s after the limit; `cancel_attempts(reason)` callable from any thread; services/session_attempt.py builds the per-candidate reports
+- server/repl/src/ml/Sledgehammer_Select.ML - sledgehammer without the theorems of the theories named by ISABELLE_SLEDGEHAMMER_EXCLUDE: compiles patched copies of Isabelle's sledgehammer_fact.ML / sledgehammer.ML at the first call; Isabelle's own sledgehammer when the variable is empty
 - server/repl/src/ml/REPL.ML - ML-side Query_Operation registrations (isabelle_pool_server_goals / in_proof / local_facts / global_facts / state / sledgehammer) plus the extraction functions they call (NOTE: path is src/ml/, not src/main/ml/)
 - server/repl/src/main/scala/repl/thy_*.scala - Theory parsing, status tracking, and checkpoint utilities
 - server/repl/src/python/repl_backend_gateway.py - Python wrapper (ReplBackendGatewayProcess) that spawns the Scala gateway as a subprocess and manages the Py4J bridge
@@ -235,6 +236,8 @@ ISABELLE_MAX_CONCURRENT_SLEDGEHAMMER=4  # Sledgehammer slots at memory tier `ok`
                                    # tier drops, interactive /sledgehammer calls are refused (503) at critical.
 
 # fill_sorries job (POST /api/v1/sessions/{id}/fill_sorries; services/fill_sorries.py)
+# (ISABELLE_SLEDGEHAMMER_EXCLUDE below also applies to the interactive sledgehammer)
+ISABELLE_SLEDGEHAMMER_EXCLUDE=     # Sessions / theories whose theorems sledgehammer leaves out (server/repl/src/ml/Sledgehammer_Select.ML); for libraries with 100k+ generated theorems
 ISABELLE_FILL_TIMEOUT_S=30         # Default per-sorry sledgehammer budget (s)
 ISABELLE_FILL_MAX_TOTAL_S=600      # Default wall budget of one job (s), parking included; the rest is skipped
 ISABELLE_FILL_PARK_POLL_S=5        # A parked step re-checks the tier this often (s)

@@ -286,7 +286,9 @@ async def isabelle_sledgehammer(
     file_path: str, line: Optional[int] = None, subgoal: int = 1, timeout_s: int = 30,
 ) -> str:
     """Sledgehammer the open goal — at the file tip (no `line`) or at a specific
-    1-based `line` (positioned; optional 1-based `subgoal`). Returns proof-method
+    1-based `line` (positioned; optional 1-based `subgoal`). `line` may be that of the
+    `sorry` or `by` that has to prove the goal, or of the `lemma`, `have` or `apply`
+    that leaves it. Returns proof-method
     suggestions; paste a suggestion verbatim into the file (or test it first
     with isabelle_multi_attempt). {found, results} or {found:false, error:'no
     open goal at line N'}. Runs in the file's own session. `timeout_s` is the

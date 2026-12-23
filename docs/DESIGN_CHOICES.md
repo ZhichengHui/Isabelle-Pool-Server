@@ -182,6 +182,17 @@ per-session limits (useless — the burst comes from *many* sessions at once).
 ~4 on 32 cores, so queueing beyond that costs nothing and prevents the one workload class
 that reliably killed the JVM. Backpressure (waiting) beats failing.
 
+**Large libraries (2026-12-23):** Isabelle's sledgehammer collects and ranks all background
+theorems before the provers start. On two instruction-set libraries (742,000 and 1,123,000
+theorems, mostly generated from datatypes) this alone took 110 s, so no call ever returned.
+**Chosen:** `ISABELLE_SLEDGEHAMMER_EXCLUDE` names sessions and theories whose global theorems
+are skipped (`Sledgehammer_Select.ML`); small goals then answer in 4–14 s. Isabelle has no
+option for it: `no_atp` must be declared per theorem in the library's sources. The price is a
+patched copy of two Isabelle files, made from the running version at the first call and
+refused with a clear error when the text to patch is not there. Proofs that need an excluded
+theorem are not found.
+**Alternative:** a cap on the size of a fact collection — leaves 219,000 names on x86.
+
 ### 1.8 Execution granularities: small-step, `verify_chunk`, big-step — all three, with
 `verify_chunk` as the centerpiece
 

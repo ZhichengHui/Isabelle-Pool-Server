@@ -123,7 +123,9 @@ object Overlay_Queries {
 
   /** Run one overlay query: (finished-in-budget, content lines, error lines). Each
    *  `writeln_result` on the ML side is one content line, in call order. The overlay
-   *  is always removed (which cancels the print task if it is still running). */
+   *  is always removed (which cancels the print task if it is still running).
+   *  `enough` ends the wait early: once it holds of the lines so far, the query gets
+   *  another `settle_ms` for further lines and is then over, as if finished. */
   def overlay_query(
       session: Headless.Session,
       registry: Overlay_Registry,
@@ -131,20 +133,29 @@ object Overlay_Queries {
       host: Command,
       print_fn: String,
       args: List[String],
-      budget_ms: Long
+      budget_ms: Long,
+      enough: List[String] => Boolean = _ => false,
+      settle_ms: Long = 0L
   ): (Boolean, List[String], List[String]) = {
     val instance = Document_ID.make().toString
     registry.add(session, node_name, List((instance, host, print_fn, args)))
     try {
-      val deadline = System.currentTimeMillis() + budget_ms
+      var deadline = System.currentTimeMillis() + budget_ms
       var done = false
+      var satisfied = false
       while (!done && System.currentTimeMillis() < deadline) {
         session.output_delay.sleep()
-        done = instance_results(session.await_stable_snapshot().switch(node_name), host, instance)._1
+        val (finished, lines, _) =
+          instance_results(session.await_stable_snapshot().switch(node_name), host, instance)
+        done = finished
+        if (!done && !satisfied && enough(lines)) {
+          satisfied = true
+          deadline = deadline min (System.currentTimeMillis() + settle_ms)
+        }
       }
       val (_, content, errors) =
         instance_results(session.await_stable_snapshot().switch(node_name), host, instance)
-      (done, content, errors)
+      (done || satisfied, content, errors)
     }
     finally { registry.remove(session, List(instance)) }
   }

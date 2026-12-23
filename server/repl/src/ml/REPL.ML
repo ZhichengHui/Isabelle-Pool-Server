@@ -33,7 +33,7 @@ sig
   val local_facts: Toplevel.state -> string list
   val global_facts: Toplevel.state -> int -> string list
   val proof_state: Toplevel.state -> string list
-  val sledgehammer_results: int -> int -> Toplevel.state -> string list
+  val sledgehammer_results: (string -> unit) -> int -> int -> Toplevel.state -> unit
   val sledgehammer_fill: int -> int -> int -> string -> Toplevel.state -> string list
   val mem_stats: unit -> string list
 end;
@@ -115,9 +115,12 @@ fun proof_state state =
     [];
 
 (* === Sledgehammer on subgoal `i` with an Isabelle-level budget of `timeout_s`
-   seconds. Collects every line sledgehammer would normally print (e.g. "metis
-   found a proof...", "Try this: by (metis ...)", "No proof found") via the
-   output callback — the return value of run_sledgehammer is "" on success.
+   seconds. Hands on every line sledgehammer would normally print (e.g. "metis
+   found a proof...", "Try this: by (metis ...)", "No proof found") as soon as it is
+   there, via the output callback — so a proof that is found early is not lost when a
+   later prover or replay outlasts the budget. The return value of run_sledgehammer is
+   "" on success. Sledgehammer_Select leaves out the theorems of the theories that the
+   server's configuration names.
    Proof.enter_backward normalizes Forward ("state")-mode proof states (the
    state after an initial `proof (method)`), which run_sledgehammer rejects
    (Proof.assert_backward in sledgehammer.ML) — safe here because the query is
@@ -125,7 +128,7 @@ fun proof_state state =
    bounds the wait and removes the overlay (cancelling the task) on expiry.
    Raises "Unknown proof context" outside a proof. === *)
 
-fun sledgehammer_results timeout_s i state =
+fun sledgehammer_results output timeout_s i state =
   (case try Toplevel.proof_of state of
     NONE => error "Unknown proof context"
   | SOME proof_state =>
@@ -136,14 +139,11 @@ fun sledgehammer_results timeout_s i state =
         (* default_params takes a theory; "timeout" is the Isabelle-level budget
            in seconds. ("blocking", _) was removed in recent Isabelle. *)
         val params = Sledgehammer_Commands.default_params thy
-          [("timeout", string_of_int timeout_s)];
-        val collected = Unsynchronized.ref ([] : string list);
-        fun on_output s = collected := ! collected @ [clean_string s];
+          (("timeout", string_of_int timeout_s) :: Sledgehammer_Select.extra_params);
         val (_, (_, message)) =
-          Sledgehammer.run_sledgehammer params Sledgehammer_Prover.Normal
-            (SOME on_output) i Sledgehammer_Fact.no_fact_override bwd_state;
-        val extra = if message = "" then [] else [clean_string message];
-      in ! collected @ extra end);
+          Sledgehammer_Select.run_sledgehammer params Sledgehammer_Prover.Normal
+            (SOME (output o clean_string)) i Sledgehammer_Fact.no_fact_override bwd_state;
+      in if message = "" then () else output (clean_string message) end);
 
 (* === Sledgehammer for the server-side `fill_sorries` job (plan 2026-10-18 §1.1):
    like sledgehammer_results, hosted on the command BEFORE a `sorry`, but with
@@ -172,12 +172,12 @@ fun sledgehammer_fill timeout_s i max_proofs provers state =
             val thy = Proof_Context.theory_of ctxt;
             val extra =
               [("timeout", string_of_int timeout_s), ("max_proofs", string_of_int max_proofs)] @
-              (if provers = "" then [] else [("provers", provers)]);
+              (if provers = "" then [] else [("provers", provers)]) @ Sledgehammer_Select.extra_params;
             val params = Sledgehammer_Commands.default_params thy extra;
             val collected = Unsynchronized.ref ([] : string list);
             fun on_output s = collected := ! collected @ [clean_string s];
             val (_, (_, message)) =
-              Sledgehammer.run_sledgehammer params Sledgehammer_Prover.Normal
+              Sledgehammer_Select.run_sledgehammer params Sledgehammer_Prover.Normal
                 (SOME on_output) i Sledgehammer_Fact.no_fact_override bwd_state;
             val extra_lines = if message = "" then [] else [clean_string message];
           in ("subgoals=" ^ string_of_int n) :: (! collected @ extra_lines) end
@@ -254,7 +254,7 @@ val _ =
       let
         val timeout_s = the_default 30 (Int.fromString (nth args 0));
         val i = the_default 1 (Int.fromString (nth args 1));
-      in List.app writeln_result (Repl.sledgehammer_results timeout_s i st) end);
+      in Repl.sledgehammer_results writeln_result timeout_s i st end);
 
 val _ =
   Query_Operation.register {name = "isabelle_pool_server_mem", pri = 0}
