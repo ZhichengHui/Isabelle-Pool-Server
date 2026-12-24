@@ -29,7 +29,7 @@ from .pool import field_for, header_fields, header_text
 from .attempt_tools import isabelle_multi_attempt  # noqa: F401  (registers it on `mcp`)
 from . import fill_tools  # noqa: F401  (registers the fill_sorries tools on `mcp`)
 from . import memory_tools  # noqa: F401  (registers the memory tools on `mcp`)
-from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound_synced, mcp, pool, synced_tool, tool  # noqa: F401
+from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound, _bound_synced, mcp, pool, synced_tool, tool  # noqa: F401
 
 
 # isabelle_sledgehammer: the provers' time limit is capped here (plan C2).
@@ -52,8 +52,7 @@ async def isabelle_open(
     file imports qualified (e.g. `imports "MySession.Bar"`). The file is synced
     immediately; the response carries the initial report summary.
     """
-    binding = await pool.get_binding(file_path, task_group, heap_session, label)
-    reloaded = await pool.sync(binding)
+    binding, reloaded = await _bound_synced(file_path, task_group, heap_session, label)
     rep = binding.last_report or {}
     return _attach_still_running(_j({
         "opened": binding.file_path,
@@ -84,8 +83,7 @@ async def isabelle_sync(file_path: str) -> str:
     """Force a disk → session re-sync check. Normally implicit: every file-scoped
     tool syncs before answering. Returns whether a reload happened and the
     resulting report summary."""
-    binding = await pool.get_binding(file_path)
-    reloaded = await pool.sync(binding)
+    binding, reloaded = await _bound_synced(file_path)
     rep = binding.last_report or {}
     return _attach_still_running(_j({
         "synced": reloaded,
@@ -320,7 +318,7 @@ async def isabelle_checkpoint(file_path: str) -> str:
 @tool()
 async def isabelle_restore(file_path: str, checkpoint_id: int) -> str:
     """Restore a previously saved checkpoint on the file session. """
-    binding = await pool.get_binding(file_path)
+    binding = await _bound(file_path)
     return _j(await pool.call(
         binding,
         lambda c, sid: c.restore_checkpoint(sid, checkpoint_id, lease_id=binding.lease_id)))
@@ -332,7 +330,7 @@ async def isabelle_rollback(file_path: str) -> str:
     load/attempt never persists on the file session — rollback is only for
     retracting state created by checkpoints/exploration past the file tip.
     """
-    binding = await pool.get_binding(file_path)
+    binding = await _bound(file_path)
     try:
         return _j(await pool.call(
             binding, lambda c, sid: c.rollback(sid, lease_id=binding.lease_id)))
@@ -343,7 +341,7 @@ async def isabelle_rollback(file_path: str) -> str:
 @tool()
 async def isabelle_history(file_path: str) -> str:
     """Command history of the file session (commands executed since creation)."""
-    binding = await pool.get_binding(file_path)
+    binding = await _bound(file_path)
     return _j(await pool.call(
         binding, lambda c, sid: c.get_history(sid, lease_id=binding.lease_id)))
 
@@ -352,7 +350,7 @@ async def isabelle_history(file_path: str) -> str:
 async def isabelle_last_report(file_path: str) -> str:
     """The retained report of the most recent sync/verification of this file
     (per-command status with ranges). """
-    binding = await pool.get_binding(file_path)
+    binding = await _bound(file_path)
     return _j(await pool.call(
         binding, lambda c, sid: c.get_last_report(sid, lease_id=binding.lease_id)))
 

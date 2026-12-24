@@ -246,7 +246,8 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "Starting the prover session for this file took longer than the server allows "
                 "(it was checking the file's imports from source: every imported theory that the "
                 "heap the file is opened on does not contain) and was stopped. Calling again starts "
-                "over. Put the imported theories you are not changing into a heap "
+                "over. If `detail` names a line that was still running, that proof step does not end or "
+                "is very slow: replace it. Put the imported theories you are not changing into a heap "
                 "(isabelle_build_heap) and open the file on it (heap_session); if it still happens, "
                 "tell the user."
             ],
@@ -270,6 +271,13 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "The session is still running a previous command; wait for it, "
                 "then retry."
             ],
+        }
+    if status == 404 and str(info["detail"]).startswith("no heap for group"):
+        return {
+            "error": "heap_not_found",
+            "detail": info["detail"],
+            "advice": ["There is no built heap of this name in this task group, so the file was not "
+                       "opened: build it (isabelle_build_heap), or open the file without heap_session."],
         }
     if status in (404, 410):
         return {

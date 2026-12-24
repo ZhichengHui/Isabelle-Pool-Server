@@ -394,7 +394,8 @@ verify_chunk("  show ?thesis by (metis ...)\nqed")
 
 The lsp server takes the same names with the `ISABELLE_MCP_LSP_` prefix (plus its own
 `LOAD_TIMEOUT`, `ATTEMPT_TIMEOUT` (default 30 s per multi_attempt candidate), `SCRATCH_POOL_SIZE`,
-`TASK_GROUP`, `CLOSE_DESTROYS`, `MULTI_FILE`). `ISABELLE_MCP_LSP_MULTI_FILE=true` (default `false`): an open file and
+`TASK_GROUP`, `CLOSE_DESTROYS`, `MULTI_FILE`, `OPEN_WAIT` (default 60 s: a call whose file is not open
+by then answers `still_opening` with what it waits for; opening goes on in the background)). `ISABELLE_MCP_LSP_MULTI_FILE=true` (default `false`): an open file and
 every theory it imports from source are one document read from disk. An edit of any of them
 checks again only what it affects, and the result lists the imported files that have errors,
 unfinished commands or a `sorry` (`imported_files`).

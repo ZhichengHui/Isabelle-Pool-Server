@@ -251,7 +251,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
     // started prover behind: the caller never receives a handle to it.
     try {
       if (initial_thys.nonEmpty) {
-        session.use_theories(initial_thys)
+        Initial_Load(session, initial_thys)
       }
     } catch {
       case exn: Throwable =>
@@ -342,7 +342,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
       }
       sd
     }
-    if (initial_thys.nonEmpty) session_data.session.use_theories(initial_thys)
+    if (initial_thys.nonEmpty) Initial_Load(session_data.session, initial_thys)
     session_data
   }
 

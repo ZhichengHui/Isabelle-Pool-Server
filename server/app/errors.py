@@ -73,6 +73,17 @@ def raise_if_image_not_current(exc: BaseException) -> None:
         raise ImageNotCurrent(text) from None
 
 
+_IMPORTS_NOT_FINISHED_RE = re.compile(r"Session imports not finished after [^\n]*")
+
+
+def raise_if_imports_not_finished(exc: BaseException) -> None:
+    """Raise SessionStartTimeout when `exc` is a session start whose imports, checked from
+    source, did not finish in time (initial_load.scala; the text names the files and lines)."""
+    m = _IMPORTS_NOT_FINISHED_RE.search(str(exc))
+    if m:
+        raise SessionStartTimeout(m.group(0)) from None
+
+
 class GatewayUnavailable(SessionError):
     pass
 

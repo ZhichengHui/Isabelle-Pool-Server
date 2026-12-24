@@ -37,10 +37,14 @@ class Config:
     MULTI_FILE: bool = env_bool(_P, "MULTI_FILE", False)
 
     # httpx timeout for the underlying client. Longer than every wait the server does inside a
-    # request (its session start budget, ISABELLE_SESSION_CREATE_TIMEOUT, is 600 s), so the
+    # request (its session start budget, ISABELLE_TIMEOUT_SESSION_CREATE, is 300 s), so the
     # server's own answer (e.g. session_start_timeout) arrives instead of a client timeout; heap
     # builds do not count: the server answers 202 at once and builds in the background.
     HTTP_TIMEOUT: float = env_float(_P, "HTTP_TIMEOUT", 720.0)
+    # The longest a tool call waits for its file to be open and checked (opening.py). After it the
+    # call answers `still_opening` with what the file waits for; opening goes on in the background.
+    # A call that saw an earlier open end has the time of one check (LOAD_TIMEOUT + 15 s) after it.
+    OPEN_WAIT: float = env_float(_P, "OPEN_WAIT", 60.0)
     # Wall budget (s) for load_document syncs.
     LOAD_TIMEOUT: float = env_float(_P, "LOAD_TIMEOUT", 30.0)
     # Elapsed seconds at which a long-running command or a timed-out attempt is reminded in the

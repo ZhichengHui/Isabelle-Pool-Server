@@ -270,7 +270,7 @@ class Timeouts:
     # it a wedged gateway holds the request for as long as the Py4J read
     # blocks (2026-09-10: 57-minute hung acquire). Must stay below
     # Repl.PY4J_READ_TIMEOUT so the client gets the clean timeout error.
-    SESSION_CREATE: Final       = float(os.getenv("ISABELLE_TIMEOUT_SESSION_CREATE", "600.0"))
+    SESSION_CREATE: Final       = float(os.getenv("ISABELLE_TIMEOUT_SESSION_CREATE", "300.0"))
 
 class RegularExp:
     IMPORT_RE = re.compile(r'(?ms)\bimports\b(?P<imports>.*?)\bbegin\b')

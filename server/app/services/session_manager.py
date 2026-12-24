@@ -11,7 +11,7 @@ from server.repl.src.python.thy_init import ThyInit
 from server.app.core.config import Memory, Server, Timeouts
 from server.app.core.logging import get_logger, logging_context
 from server.app.core import metrics
-from server.app.errors import GatewayUnavailable, PoolExhausted, SessionBusyError, SessionNotFound, SessionStartError, SessionStartTimeout, raise_if_image_not_current
+from server.app.errors import GatewayUnavailable, PoolExhausted, SessionBusyError, SessionNotFound, SessionStartError, SessionStartTimeout, raise_if_image_not_current, raise_if_imports_not_finished
 from server.app.services.backend_reaper import BackendReaperMixin
 from server.app.services.memory_monitor import MemoryMonitor
 from server.app.services.fill_sorries import FillJobMixin
@@ -274,6 +274,7 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                                           f"{Timeouts.SESSION_CREATE:.0f}s; it was stopped") from None
             except Exception as e:
                 raise_if_image_not_current(e)  # the image must be built first: 409, no stack trace
+                raise_if_imports_not_finished(e)  # 504, names the files and lines
                 logger.exception("failed to create raw backend for session_id=%s", session_id)
                 raise RuntimeError(f"{where}: failed to create raw backend for session {session_id}: {e}") from e
 
@@ -417,8 +418,8 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                 dependency_extra=dependency_extra,
             )
             return session, lease_id
-        except PoolExhausted:
-            raise  # preserve 503 mapping (pool full / memory pressure)
+        except (PoolExhausted, SessionStartTimeout):
+            raise  # keep their HTTP status (503, 504)
         except Exception as e:
             logger.exception("create_leased_session failed")
             raise SessionStartError(f"{self._where('create_leased_session')}: Failed to create leased session: {e}") from e
