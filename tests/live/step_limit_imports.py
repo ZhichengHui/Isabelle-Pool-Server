@@ -12,13 +12,13 @@ import httpx
 
 URL, DIR, CASES = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3:]
 FAILED = []
-LOOP = 'ML_val \\<open>let fun loop () = (Isabelle_Thread.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n'
+LOOP = 'ML_val \\<open>let fun loop () = (Time.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n'
 # a proof method that reports an error (of a forked part), then goes on running
 METHOD = """method_setup early = \\<open>Scan.succeed (fn _ =>
   let
     val _ = Execution.fork {name = "early", pos = Position.thread_data (), pri = 0}
       (fn () => error "early error");
-    fun loop () = (Isabelle_Thread.sleep (seconds 0.1); loop ());
+    fun loop () = (Time.sleep (seconds 0.1); loop ());
   in loop () end)\\<close>
 """
 

@@ -57,7 +57,12 @@ longer (its memory guard loop looks every 5 s) and reports it failed with
 the command changes. PIDE does not run the stopped command again while it and the
 text before it are unchanged. Then `still_running` carries no reminders (its note
 says when the server stops the command), and `isabelle_multi_attempt` takes the
-limit as its default `timeout`.
+limit as its default `timeout`. A command of an imported file has a larger limit
+(`ISABELLE_IMPORT_STEP_TIME_LIMIT_S`, 300 s); its message in `imported_files` names
+the file and the line.
+
+A check whose time ends while the prover is still loading theories from source has
+the error `loading N theories from source: ...`; loading goes on, ask again.
 
 **Security**: like the HTTP API it wraps, this server has NO authentication —
 the streamable-http transport binds 127.0.0.1 by default; deploy behind a
