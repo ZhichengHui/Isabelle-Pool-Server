@@ -235,7 +235,7 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                     )  # MemoryPressure: 503 + facts
             session_id = uuid.uuid4()
             tag = str(session_id)  # the backend's tag in the JVM (backend_reaper.py)
-            self.begin_backend_create(tag)
+            self.begin_backend_create(tag, shared_group(task_group))
             # Reserved here, the line before the try whose finally releases it
             # (structural: nothing can leak the reservation — review 0710afc S1).
             self.creates_in_flight += 1

@@ -303,6 +303,7 @@ class MemoryAwareSession(
         self.heap_baseline = heap_changes.take_start(str(self.session_id))
         self._init_memory()
         _OPEN_SESSIONS.add(self)
+        creation_over(str(self.session_id))  # after the line above: it is counted all the time
 
     def close(self) -> None:
         """Close the backend (the JVM stops the prover); then, when the ML pid
@@ -334,10 +335,27 @@ class MemoryAwareSession(
 _OPEN_SESSIONS: "weakref.WeakSet[MemoryAwareSession]" = weakref.WeakSet()
 
 
+# Shared provers: backend tag (session id) -> task group of every creation in flight. The JVM
+# gives a starting backend the group's prover before its session object exists here.
+_CREATIONS: Dict[str, str] = {}
+
+
+def creation_started(tag: str, group: Optional[str]) -> None:
+    if group is not None:
+        _CREATIONS[tag] = group
+
+
+def creation_over(tag: str) -> None:
+    _CREATIONS.pop(tag, None)
+
+
 def _prover_used_elsewhere(session: Any, pid: int) -> bool:
     """True when another session that is not closed runs on the prover ``pid``, or shares
-    the same task group's prover (one prover per task group): its pid may be unknown now."""
+    the same task group's provers, or is just being created in that group: its pid may be
+    unknown now."""
     group = getattr(session, "shared_group", None)
+    if group is not None and group in list(_CREATIONS.values()):
+        return True
     return any(
         other is not session
         and other.status != SessionStatus.CLOSED and not getattr(other, "_closed", False)

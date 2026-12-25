@@ -121,8 +121,9 @@ object ReplBackendGateway {
      group: every backend of the group gets the same shared-mode manager, hence the same
      Isabelle session (one poly process) per (field, dirs), and works on its own document
      nodes. A member leaves the group by exit(), close_backend or the reaper
-     (release_member, idempotent): its nodes are cleared, and the group's last member stops
-     the manager, i.e. the prover. */
+     (release_member, idempotent): its nodes are cleared, the provers that no member uses
+     any more are stopped (Session_Manager.stop_unused), and the group's last member stops
+     the manager with all its provers. */
 
   private final class Group(val manager: Session_Manager) { var members: Set[String] = Set.empty }
   private val groups = scala.collection.mutable.Map.empty[String, Group]
@@ -151,33 +152,42 @@ object ReplBackendGateway {
         member
       }
       // released while it started (close_backend): give its nodes back at once
-      if (!still_member) backend.release_shared_nodes()
+      if (!still_member) {
+        try backend.release_shared_nodes()
+        finally manager.stop_unused()
+      }
       backend
     } catch {
       case exn: Throwable =>
-        release_member(tag)
+        // in the background, like stop_manager_async above: the caller gets its error at once
+        Isabelle_Thread.fork(name = "release_failed_member") {
+          try { if (!release_member(tag)) manager.stop_unused() }
+          catch { case e: Throwable => Output.error_message(s"Error releasing backend $tag: ${Exn.message(e)}") }
+        }
         throw exn
     }
   }
 
-  /** Remove `tag` from its group: clear its backend's nodes; stop the group's manager when
-   *  it was the last member. False when `tag` is no group member (any more). */
+  /** Remove `tag` from its group: clear its backend's nodes; stop the provers that no other
+   *  member uses, or the group's manager when it was the last member. False when `tag` is no
+   *  group member (any more). */
   def release_member(tag: String): Boolean = {
     val released = registry_lock.synchronized {
       member_group.remove(tag).map { group =>
         registry.remove(tag)
         val backend = member_backend.remove(tag)
-        val last = groups.get(group).flatMap { g =>
+        val stop: Option[() => Unit] = groups.get(group).map { g =>
           g.members -= tag
-          if (g.members.isEmpty) { groups.remove(group); Some(g.manager) } else None
+          if (g.members.isEmpty) { groups.remove(group); () => g.manager.shutdown() }
+          else () => g.manager.stop_unused()
         }
-        (backend, last)
+        (backend, stop)
       }
     }
-    released.foreach { case (backend, last) =>
+    released.foreach { case (backend, stop) =>
       try backend.foreach(_.release_shared_nodes())
       catch { case e: Throwable => Output.error_message(s"Error releasing backend $tag: ${Exn.message(e)}") }
-      finally last.foreach(_.shutdown())
+      finally stop.foreach(_())
     }
     released.isDefined
   }

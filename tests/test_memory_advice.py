@@ -12,6 +12,7 @@ from mcp_servers.common.memory_advice import (  # pylint: disable=protected-acce
     ToolNames,
     _others_text,
     advise,
+    held_by,
     others_summary,
     parse_http_error,
     reminder,
@@ -375,3 +376,16 @@ def test_others_summary_counts_running_sledgehammers():
     assert "plus ~1300.5 MB of running sledgehammers" in _others_text(o)
     quiet = {**o, "sledgehammer_mb": 0.0}
     assert "sledgehammer" not in _others_text(quiet)
+
+
+def test_held_by_names_every_kind_of_holder():
+    holders = {
+        "session_provers_mb": 6700.0, "provers_without_session_mb": [], "server_builds_mb": 0.0,
+        "sessions_without_known_prover": 0, "server_mb": 3000.0, "outside_server_mb": 12000.0,
+    }
+    out = held_by(_facts(holders=holders))
+    assert list(out.values()) == [6700.0, 0.0, 3000.0, 12000.0]  # no line about lost provers
+    assert any("isabelle build" in k for k in out)
+    out = held_by(_facts(holders={**holders, "provers_without_session_mb": [5100.0]}))
+    assert out["provers not assigned to an open session, MB"] == [5100.0]
+    assert held_by(_facts()) == {}  # an older server does not say

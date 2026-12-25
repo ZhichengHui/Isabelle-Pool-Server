@@ -19,6 +19,7 @@ from server.app.core import metrics
 from server.app.core.config import Memory
 from server.app.core.logging import get_logger
 from server.app.errors import MemoryPressure
+from server.app.services.memory_holders import memory_holders
 from server.app.services.memory_monitor import (
     SOURCE_FALLBACK,
     MemoryMonitor,
@@ -52,6 +53,19 @@ def session_facts_row(session: Any, now: float) -> Dict[str, Any]:
             getattr(session, "sledgehammer_shared_with", 0) or 0
         ),
     }
+
+
+def _holders_text(facts: Dict[str, Any]) -> str:
+    """The holders of the memory in one sentence (the 503 detail)."""
+    h = facts["holders"]
+    orphans = h["provers_without_session_mb"]
+    return (
+        f"Held by: provers of open sessions {h['session_provers_mb']:.0f}MB, "
+        f"{len(orphans)} prover(s) without an open session {sum(orphans):.0f}MB, "
+        f"builds of this server {h['server_builds_mb']:.0f}MB, "
+        f"the server itself {h['server_mb']:.0f}MB, "
+        f"processes and files outside this server {h['outside_server_mb']:.0f}MB."
+    )
 
 
 def _parse_estimates(spec: str) -> Dict[str, int]:
@@ -303,6 +317,9 @@ class MemoryPolicyMixin:
         if include_sessions:
             with self._lock:
                 sessions = list(self._lru.values())
+            process = getattr(getattr(self, "gateway", None), "process", None)
+            facts["holders"] = memory_holders(
+                sessions, getattr(process, "pid", None), snap.used_bytes)
             rows = [session_facts_row(s, now) for s in sessions]
             evictable, ev_cut = _capped(
                 [r for r in rows if not r["leased"] and not r["in_use"]],
@@ -326,7 +343,7 @@ class MemoryPolicyMixin:
         return MemoryPressure(
             f"{where}: cannot create session: memory pressure too high "
             f"({snap.pressure_pct:.0f}%, {snap.available_mb:.0f}MB available) "
-            f"and no idle sessions to evict. Try again later or raise the "
+            f"and no idle sessions to evict. {_holders_text(facts)} Try again later or raise the "
             f"container memory limit / ISABELLE_MEMORY_PRESSURE_THRESHOLD.",
             facts=facts,
             retry_after_s=int(facts["retry_after_s"]),  # one source for body + header

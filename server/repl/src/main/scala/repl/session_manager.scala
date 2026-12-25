@@ -281,16 +281,21 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
      prover, one PIDE document. Each backend keeps its own nodes (Repl_Session), loads its
      own wrapper theory into the session (`use_theories`, quick when already loaded) and
      clears its nodes when it resets or exits (Repl_Session.release_shared). The session
-     is stopped only with the manager (the group's last backend exits) or replaced when
-     its prover is gone (killed at its memory limit): the next backend that asks starts
-     a new one. Likewise when the image `field` was rebuilt since: the backends that
-     work on the old prover keep it, and it is stopped when the last of them lets go. */
+     is stopped when the last backend that works on it exits (stop_unused: a group has one
+     prover per (field, dirs), and those of the images nobody uses any more must not hold
+     memory until the whole group ends), or replaced when its prover is gone (killed at
+     its memory limit): the next backend that asks starts a new one. Likewise when the
+     image `field` was rebuilt since: the backends that work on the old prover keep it,
+     and it is stopped when the last of them lets go. A reset lets go and asks again: it
+     stops no current session. */
 
-  private val shared_lock = new Object
+  private val shared_lock = new Object  // one prover start at a time
   private case class Shared(data: Session_Data, image: String)
-  private var shared_sessions: Map[(String, List[String]), Shared] = Map.empty
-  // users_lock, not shared_lock: letting go must not wait for a prover that is starting
+  // users_lock, not shared_lock: letting go must not wait for a prover that is starting.
+  // It guards the sessions together with their users: a backend that takes a session is
+  // registered in the same step, so stop_unused never stops a session just handed out.
   private val users_lock = new Object
+  private var shared_sessions: Map[(String, List[String]), Shared] = Map.empty
   private var shared_users: Map[UUID.T, List[AnyRef]] = Map.empty
   private var superseded: Set[UUID.T] = Set.empty
 
@@ -311,38 +316,74 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
     unused.foreach { id => forget_claims(id); remove_session_async(id) }
   }
 
+  /** Stop the shared sessions that no backend works on, and wait until their provers are
+   *  gone (the caller reports the memory as free). Called when a backend leaves the group
+   *  (ReplBackendGateway.release_member); a no-op while every session has a user. */
+  def stop_unused(): Unit = if (shared) {
+    val removals = users_lock.synchronized {
+      val unused = shared_sessions.toList.filter { case (_, Shared(sd, _)) =>
+        shared_users.getOrElse(sd.id, Nil).isEmpty }
+      unused.map { case (key, Shared(sd, _)) =>
+        shared_sessions -= key
+        shared_users -= sd.id
+        forget_claims(sd.id)
+        Output.writeln(s"Stopping shared session ${sd.id} (image ${key._1}): no backend uses it any more")
+        remove_session_async(sd.id)
+      }
+    }
+    removals.foreach(_.join_result)
+  }
+
+  private def add_user(id: UUID.T, user: AnyRef): Unit =  // under users_lock
+    shared_users += id -> (user :: shared_users.getOrElse(id, Nil).filterNot(_ eq user))
+
+  private def drop_user(user: AnyRef): Unit =  // under users_lock
+    shared_users = shared_users.map { case (id, users) => id -> users.filterNot(_ eq user) }
+
   private def get_shared_session(
     initial_thys: List[String], field: String, dirs: List[String], user: AnyRef
   ): Session_Data = {
     val key = (field, dirs)
     val session_data = shared_lock.synchronized {
       val image = image_state(field)
-      val sd = shared_sessions.get(key) match {
-        case Some(old) if old.data.session.is_ready && old.image == image => old.data
-        case old =>
-          old.foreach { case Shared(sd, _) =>
+      val current = users_lock.synchronized {
+        shared_sessions.get(key).flatMap { case Shared(sd, old_image) =>
+          if (sd.session.is_ready && old_image == image) { add_user(sd.id, user); Some(sd) }
+          else {
             if (sd.session.is_ready) {
               Output.writeln(s"Image $field was rebuilt: new shared session instead of ${sd.id}")
-              users_lock.synchronized { superseded += sd.id; stop_superseded() }
+              superseded += sd.id
+              stop_superseded()
             }
             else {
               Output.warning(s"Shared session ${sd.id} is ${sd.session.phase}: starting a new one")
               forget_claims(sd.id)
-              users_lock.synchronized { shared_users -= sd.id }
+              shared_users -= sd.id
               remove_session_async(sd.id)
             }
+            shared_sessions -= key
+            None
           }
-          shared_sessions -= key
-          val sd = create_new_session_internal(Nil, field, dirs)
+        }
+      }
+      current.getOrElse {
+        val sd = create_new_session_internal(Nil, field, dirs)
+        users_lock.synchronized {
           shared_sessions += key -> Shared(sd, if (image.isEmpty) image_state(field) else image)
-          sd
+          add_user(sd.id, user)
+        }
+        sd
       }
-      users_lock.synchronized {
-        shared_users += sd.id -> (user :: shared_users.getOrElse(sd.id, Nil).filterNot(_ eq user))
-      }
-      sd
     }
-    if (initial_thys.nonEmpty) Initial_Load(session_data.session, initial_thys)
+    if (initial_thys.nonEmpty) {
+      try Initial_Load(session_data.session, initial_thys)
+      catch {
+        case exn: Throwable =>
+          // `user` was not constructed: nobody else can let go of the session for it
+          users_lock.synchronized { drop_user(user); stop_superseded() }
+          throw exn
+      }
+    }
     session_data
   }
 
@@ -375,7 +416,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
   def release_claims(owner: AnyRef): Unit = {
     claims.change(_.filterNot { case (_, (o, _)) => o eq owner })
     users_lock.synchronized {
-      shared_users = shared_users.map { case (id, users) => id -> users.filterNot(_ eq owner) }
+      drop_user(owner)
       stop_superseded()
     }
   }
@@ -412,10 +453,11 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
   private val teardown_incomplete: Synchronized[mutable.Set[UUID.T]] =
     Synchronized(mutable.Set.empty)
 
-  def remove_session_async(session_id: UUID.T): Unit = {
+  def remove_session_async(session_id: UUID.T): Future[Unit] = {
     val removal_future = Future.fork[Unit] { remove_session_sync(session_id) }
     pending_removals.change(_ += removal_future)
     removal_future.map(_ => pending_removals.change(_ -= removal_future))
+    removal_future
   }
 
   def remove_session_async(session_data: Session_Data): Unit =
