@@ -32,8 +32,8 @@ def check(name, ok, detail=""):
 class File:
     """A session showing one file, synced from disk."""
 
-    def __init__(self, case):
-        self.dir = os.path.join(DIR, case)
+    def __init__(self, case, folder=None):
+        self.dir = os.path.join(DIR, folder or case)
         os.makedirs(self.dir)
         self.http = httpx.Client(base_url=URL, timeout=300)
         r = self.http.post("/api/v1/sessions/acquire", json={
@@ -108,6 +108,32 @@ def clock():
     f.close()
 
 
+def edits():
+    """What the limits must not change: all errors together, dropped and changed imports, queries."""
+    f, g = File("edits"), File("edits", "edits2")
+    f.write("A", "Main", 'lemma a: "True" by simp\n')
+    f.write("B", "Main", 'lemma b: "False" by simp\nlemma b2: "False" by simp\n')
+    f.write("Top", "A B", 'lemma "True" by (rule a)\nlemma "False" by simp\nlemma "False" by simp\n')
+    report = f.load("Top", 30)[1]["report"]
+    failed = [c["line"] for c in report["commands"] if c["status"] == "failed"]
+    check("all errors of the file and its imports come together",
+          failed == [5, 6] and [i["errors_total"] for i in report["imports"]] == [2], str(failed))
+    f.write("Top", "A", 'lemma t: "True" by (rule a)\n')
+    check("an import dropped", f.load("Top", 30)[1]["success"])
+    f.write("B", "Main", 'lemma b: "True" by simp\n')
+    f.write("Top", "A B", 'lemma t: "True" by (rule b)\n')
+    check("an import changed and taken back", f.load("Top", 30)[1]["success"])
+    for _ in range(2):
+        r = f.http.post(f"/api/v1/sessions/{f.sid}/diagnostic", headers=f.headers,
+                        json={"command": "thm t"})
+        check("a query after the end", r.status_code == 200 and "True" in r.text, r.text[:150])
+    g.write("Other", "Main", 'lemma o: "True" by simp\n')
+    check("another file of the group", g.load("Other", 30)[1]["success"])
+    f.close()
+    check("it stays after the first is closed", g.load("Other", 30)[1]["success"])
+    g.close()
+
+
 def loading():
     f = File("loading")
     f.write("Big", '"HOL-Probability.Probability"', 'lemma "True" by simp\n')
@@ -120,7 +146,7 @@ def loading():
     f.close()
 
 
-for case in CASES or ["imported", "error_first", "clock", "loading"]:
+for case in CASES or ["imported", "error_first", "clock", "edits", "loading"]:
     globals()[case]()
 print("RESULT", "FAILED: " + "; ".join(FAILED) if FAILED else "ALL PASS", flush=True)
 sys.exit(bool(FAILED))
