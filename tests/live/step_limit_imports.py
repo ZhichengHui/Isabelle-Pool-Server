@@ -1,0 +1,104 @@
+"""Live check of the step time limit in imported files and of the bounded wait for the prover.
+
+Not collected by pytest. Needs a server of its own, started with ISABELLE_STEP_TIME_LIMIT_S=10,
+ISABELLE_IMPORT_STEP_TIME_LIMIT_S=30:
+    python tests/live/step_limit_imports.py http://127.0.0.1:PORT EMPTY_DIR [case ...]"""
+import json
+import os
+import sys
+import time
+
+import httpx
+
+URL, DIR, CASES = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3:]
+FAILED = []
+LOOP = 'ML_val \\<open>let fun loop () = (OS.Process.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n'
+# reports an error, then goes on running
+ERROR_LOOP = LOOP.replace("in loop ()", 'in (Output.error_message "early error"; loop ())')
+
+
+def check(name, ok, detail=""):
+    print("PASS" if ok else "FAIL", name, detail, flush=True)
+    if not ok:
+        FAILED.append(name)
+
+
+class File:
+    """A session showing one file, synced from disk."""
+
+    def __init__(self, case):
+        self.dir = os.path.join(DIR, case)
+        os.makedirs(self.dir)
+        self.http = httpx.Client(base_url=URL, timeout=300)
+        r = self.http.post("/api/v1/sessions", json={"theories": ["Main"], "field": "HOL"})
+        r.raise_for_status()
+        self.sid = r.json()["session_id"]
+        r = self.http.post(f"/api/v1/sessions/{self.sid}/acquire", json={})
+        lease = r.json().get("lease_id") if r.status_code == 200 else None
+        self.headers = {"X-Lease-Id": lease} if lease else {}
+
+    def write(self, name, imports, body):
+        with open(os.path.join(self.dir, name + ".thy"), "w", encoding="utf-8") as f:
+            f.write(f"theory {name}\n  imports {imports}\nbegin\n{body}end\n")
+
+    def load(self, name, timeout):
+        text = open(os.path.join(self.dir, name + ".thy"), encoding="utf-8").read()
+        t = time.time()
+        r = self.http.put(f"/api/v1/sessions/{self.sid}/document", headers=self.headers, json={
+            "text": text, "thy_name": name, "report": True, "timeout": timeout,
+            "master_dir": self.dir, "from_disk": True, "keep_on_timeout": True})
+        return r.status_code, r.json(), time.time() - t
+
+    def close(self):
+        self.http.delete(f"/api/v1/sessions/{self.sid}", headers=self.headers)
+
+
+def until_stopped(f, name, limit):
+    t = time.time()
+    body = {}
+    while time.time() - t < limit:
+        _, body, _ = f.load(name, 3)
+        if body.get("error_kind") == "step_timeout":
+            break
+        time.sleep(1)
+    return body, time.time() - t
+
+
+def imported():
+    f = File("imported")
+    f.write("Base", "Main", LOOP)
+    f.write("Top", "Base", 'lemma "True" by simp\n')
+    body, took = until_stopped(f, "Top", 75)
+    shown = json.dumps((body.get("report") or {}).get("imports"))
+    check("a loop in an imported file is stopped at the larger limit",
+          body.get("error_kind") == "step_timeout" and took >= 25, f"{took:.0f} s {shown}")
+    check("the message names file and line", "line 4 of " in shown and "Base.thy ran longer" in shown)
+    f.close()
+
+
+def error_first():
+    f = File("error_first")
+    f.write("Own", "Main", ERROR_LOOP)
+    body, took = until_stopped(f, "Own", 45)
+    check("a command that reported an error and still runs is stopped",
+          body.get("error_kind") == "step_timeout",
+          f"{took:.0f} s {json.dumps((body.get('report') or {}).get('commands'))[:500]}")
+    f.close()
+
+
+def loading():
+    f = File("loading")
+    f.write("Big", '"HOL-Probability.Probability"', 'lemma "True" by simp\n')
+    for k in range(2):
+        status, body, took = f.load("Big", 1)
+        check(f"call {k + 1} on a big import ends with its limit", status == 200 and took < 12,
+              f"{took:.1f} s {status} {json.dumps(body)[:300]}")
+        if k == 0:
+            check("it says what is loading", "theories from source: " in str(body.get("error")))
+    f.close()
+
+
+for case in CASES or ["imported", "error_first", "loading"]:
+    globals()[case]()
+print("RESULT", "FAILED: " + "; ".join(FAILED) if FAILED else "ALL PASS", flush=True)
+sys.exit(bool(FAILED))

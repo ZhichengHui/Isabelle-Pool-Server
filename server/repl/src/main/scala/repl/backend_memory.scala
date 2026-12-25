@@ -44,75 +44,53 @@ trait Backend_Memory { this: ReplBackend =>
         (("age_ms=" + (System.currentTimeMillis() - at)) :: lines).mkString("\n")
     }
 
-  /** Cancel every running command of the current file, and of the imported files synced with
-   *  it (File_Sync): `REPL.cancel_exec` (REPL.ML) on each of its execs; PIDE then marks it failed
-   *  with an interrupt. JSON array of `{id, line, kind}` (1-based start line) of the commands
-   *  cancelled, with `file` for those of an imported file; `[]` when none runs. */
-  def cancel_running_commands(): String =
-    repl_session.with_current_node { (session, current) =>
-      val state = session.get_state()
-      val cancelled = repl_session.checked_nodes.flatMap { node =>
-        val snapshot = session.snapshot(node)
-        val assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
-        val running = Backend_Attempts.command_lines(snapshot).filter { case (command, _, _) =>
-          scala.util.Try(state.command_status(snapshot.version, command)).toOption
-            .exists(s => s.is_running && !s.is_failed && !s.is_canceled)
-        }
-        running.flatMap { case (command, start_line, _) =>
-          val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
-          execs.foreach(id =>
-            session.protocol_command("REPL.cancel_exec", Document_ID.encode(id)))
-          if (execs.isEmpty) None
-          else Some(
-            JSON.Object("id" -> command.id, "line" -> start_line, "kind" -> command.span.name) ++
-              (if (node == current) JSON.Object.empty else JSON.Object("file" -> node.node)))
-        }
-      }
-      JSON.Format(cancelled)
-    }.getOrElse("[]")
+  private case class Running(command: Command, execs: List[Document_ID.Exec], json: JSON.Object.T)
 
-  /** The commands of the current node that are running now: JSON array of
-   *  `{id, execs, line, kind}` (`id` the PIDE command id, the same when the command is run
-   *  again after an edit before it; `execs` the ids of its current executions, new for
-   *  every run). `[]` when none runs or no theory is entered. Read-only; used by the
+  /** The commands of the file shown and of the imported files synced with it (File_Sync) that are
+   *  running now, also those that have reported an error already, and also while the file is being
+   *  synced. `json` is `{id, line, kind}` (`id` the PIDE command id, the same when the command is
+   *  run again after an edit before it; `line` its 1-based start line), with `file` for a command
+   *  of an imported file. */
+  private def running(): List[Running] = {
+    val state = repl_session.pide_session.get_state()
+    val shown = repl_session.shown_node
+    for {
+      node <- repl_session.checked_nodes
+      snapshot = state.snapshot(node)
+      active = snapshot.node.commands.iterator.filter(command =>
+        scala.util.Try(state.command_status(snapshot.version, command)).toOption
+          .exists(s => s.is_running && !s.is_canceled)).map(_.id).toSet
+      if active.nonEmpty
+      assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
+      (command, start_line, _) <- Backend_Attempts.command_lines(snapshot)
+      if active(command.id)
+    } yield Running(command, assignment.map(_.get(command.id)).getOrElse(Nil),
+      JSON.Object("id" -> command.id, "line" -> start_line, "kind" -> command.span.name) ++
+        (if (shown.contains(node)) JSON.Object.empty else JSON.Object("file" -> node.node)))
+  }
+
+  /** `REPL.cancel_exec` (REPL.ML) on each exec of the commands; PIDE then marks them failed with
+   *  an interrupt. JSON array of the commands cancelled. */
+  private def cancel(commands: List[Running]): String = {
+    val cancelled = commands.filter(_.execs.nonEmpty)
+    for (c <- cancelled; id <- c.execs)
+      repl_session.pide_session.protocol_command("REPL.cancel_exec", Document_ID.encode(id))
+    JSON.Format(cancelled.map(_.json))
+  }
+
+  /** Cancel every running command (memory guard). */
+  def cancel_running_commands(): String = cancel(running())
+
+  /** The running commands: JSON array of `{id, execs, line, kind}` and `file` (see `running`);
+   *  `execs` are the ids of the current executions, new for every run. Read-only; used by the
    *  server's step time limit (memory_guard.py), which times each run by its execs. */
   def running_commands(): String =
-    repl_session.with_current_node { (session, node) =>
-      val snapshot = session.snapshot(node)
-      val state = session.get_state()
-      val assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
-      val running = Backend_Attempts.command_lines(snapshot).filter { case (command, _, _) =>
-        scala.util.Try(state.command_status(snapshot.version, command)).toOption
-          .exists(s => s.is_running && !s.is_failed && !s.is_canceled)
-      }
-      JSON.Format(running.map { case (command, start_line, _) =>
-        val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
-        JSON.Object("id" -> command.id, "execs" -> execs, "line" -> start_line,
-          "kind" -> command.span.name)
-      })
-    }.getOrElse("[]")
+    JSON.Format(running().map(c => c.json + ("execs" -> c.execs)))
 
-  /** Cancel the running execs of the commands with the given ids (comma-separated
-   *  PIDE command ids); JSON array of `{id, line, kind}` of the commands cancelled. A
-   *  command that is not running (any more) is left alone. */
-  def cancel_commands(ids: String): String =
-    repl_session.with_current_node { (session, node) =>
-      val wanted: Set[Long] = space_explode(',', ids).flatMap(x => Value.Long.unapply(x)).toSet
-      val snapshot = session.snapshot(node)
-      val state = session.get_state()
-      val assignment = scala.util.Try(state.the_assignment(snapshot.version)).toOption
-      val cancelled = Backend_Attempts.command_lines(snapshot).flatMap { case (command, start_line, _) =>
-        val running = scala.util.Try(state.command_status(snapshot.version, command)).toOption
-          .exists(s => s.is_running && !s.is_failed && !s.is_canceled)
-        if (!wanted.contains(command.id) || !running) None
-        else {
-          val execs = assignment.map(_.get(command.id)).getOrElse(Nil)
-          execs.foreach(id =>
-            session.protocol_command("REPL.cancel_exec", Document_ID.encode(id)))
-          if (execs.isEmpty) None
-          else Some(JSON.Object("id" -> command.id, "line" -> start_line, "kind" -> command.span.name))
-        }
-      }
-      JSON.Format(cancelled)
-    }.getOrElse("[]")
+  /** Cancel those of the running commands that have the given ids (comma-separated PIDE command
+   *  ids). A command that is not running (any more) is left alone. */
+  def cancel_commands(ids: String): String = {
+    val wanted: Set[Long] = space_explode(',', ids).flatMap(x => Value.Long.unapply(x)).toSet
+    cancel(running().filter(c => wanted(c.command.id)))
+  }
 }

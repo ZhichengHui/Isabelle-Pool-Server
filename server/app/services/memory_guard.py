@@ -19,7 +19,9 @@ collection: until then the figures still show the memory of the cancelled work.
 
 Step time limit (``Memory.STEP_TIME_LIMIT_S``, 0 = off): in the same loop the file's
 running commands are listed by PIDE command id (``running_commands``); a command seen
-running for the limit is cancelled alone (``cancel_commands``). PIDE does not run a
+running for the limit is cancelled alone (``cancel_commands``). The commands of the imported
+files are listed too (with ``file``); their limit is ``Memory.IMPORT_STEP_TIME_LIMIT_S``, larger
+because everything above an imported file fails with it. PIDE does not run a
 cancelled command again while it and the text before it are unchanged, and the report
 counts it failed, so every later report marks it with the reason (``annotate_report``,
 by command id) until its command is edited.
@@ -32,7 +34,7 @@ import json
 import re
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from server.app.core.config import Memory
 from server.app.core.logging import get_logger
@@ -52,6 +54,12 @@ STEP_TIMEOUT_TEXT = (
     "stopped by the server's step time limit: this command ran longer than {limit:.0f} s "
     "(error_kind=step_timeout). It is not run again while it and the text before it are "
     "unchanged: replace it (a simpler method, a smaller step, or sorry)."
+)
+IMPORT_STEP_TIMEOUT_TEXT = (
+    "stopped by the server's step time limit for imported files: the command at line {line} of "
+    "{file} ran longer than {limit:.0f} s (error_kind=step_timeout). It is not run again while "
+    "it and the text before it are unchanged: replace it in that file (a simpler method, a "
+    "smaller step, or sorry)."
 )
 ERROR_KIND_STEP_TIMEOUT = "step_timeout"
 
@@ -109,13 +117,15 @@ class MemoryGuard:
     def __init__(self, session_manager: Any, maxheap_mb: int,  # pylint: disable=too-many-arguments
                  fraction: float = Memory.GUARD_HEAP_FRACTION,
                  interval_s: float = Memory.GUARD_INTERVAL_S,
-                 step_limit_s: float = Memory.STEP_TIME_LIMIT_S) -> None:
+                 step_limit_s: float = Memory.STEP_TIME_LIMIT_S,
+                 import_step_limit_s: float = Memory.IMPORT_STEP_TIME_LIMIT_S) -> None:
         self.sm = session_manager
         self.maxheap_mb = maxheap_mb
         self.fraction = fraction
         self.interval_s = interval_s
         self.limit_bytes = int(maxheap_mb * fraction * 1024 * 1024)
         self.step_limit_s = step_limit_s
+        self.import_step_limit_s = max(step_limit_s, import_step_limit_s)
         self._task: Optional[asyncio.Task] = None
         self.events: List[Dict[str, Any]] = []  # last actions, for logs/tests
 
@@ -202,7 +212,8 @@ class MemoryGuard:
         return action
 
     def check_steps(self, session: Any, now: float) -> Optional[Dict[str, Any]]:
-        """The step time limit: cancel the file's commands seen running for the limit."""
+        """The step time limit: cancel the commands of the file and of its imported files seen
+        running for their limit."""
         backend = getattr(session, "backend", None)
         if backend is None or self.step_limit_s <= 0:
             return None
@@ -210,22 +221,28 @@ class MemoryGuard:
         # each run of a command is timed by its executions: a command run again after an
         # edit before it keeps its id but gets new execs, so it starts again from zero
         seen = getattr(session, "step_seen", None) or {}
-        runs = {(int(c["id"]), tuple(sorted(int(e) for e in c.get("execs") or ()))): int(c["id"])
+        runs = {(int(c["id"]), tuple(sorted(int(e) for e in c.get("execs") or ()))): c
                 for c in running}
         seen = {key: seen.get(key, now) for key in runs}
         session.step_seen = seen
-        over = sorted({runs[key] for key, since in seen.items() if now - since >= self.step_limit_s})
+        over = sorted({int(runs[key]["id"]) for key, since in seen.items()
+                       if now - since >= self._limit_of(runs[key])})
         if not over:
             return None
         cancelled = json.loads(str(backend.raw.cancel_commands(",".join(map(str, over))) or "[]"))
         if not cancelled:
             return None
-        _remember(session, cancelled, ERROR_KIND_STEP_TIMEOUT)
+        for c in cancelled:
+            _remember(session, [c], ERROR_KIND_STEP_TIMEOUT, self._limit_of(c))
         action = {"session_id": str(session.session_id), "at": now,
                   "step_limit_s": self.step_limit_s, "commands_cancelled": cancelled}
-        logger.warning("step time limit: session %s cancelled %s (running for %.0f s or more)",
-                       session.session_id, cancelled, self.step_limit_s)
+        logger.warning("step time limit: session %s cancelled %s (limit %.0f s, imported files "
+                       "%.0f s)", session.session_id, cancelled, self.step_limit_s,
+                       self.import_step_limit_s)
         return action
+
+    def _limit_of(self, command: Dict[str, Any]) -> float:
+        return self.import_step_limit_s if command.get("file") else self.step_limit_s
 
     def cancel_text(self) -> str:
         return MEMORY_CANCEL_TEXT.format(pct=round(self.fraction * 100),
@@ -240,19 +257,21 @@ def _text() -> str:
         pct=round(Memory.GUARD_HEAP_FRACTION * 100), limit_mb=Memory.ML_MAXHEAP_MB)
 
 
-# PIDE command id -> why it was cancelled, for every session: with one prover per task group, a file
+# PIDE command id -> why it was cancelled (and the step time limit it ran into), for every session: with one prover per task group, a file
 # can be in the documents of several sessions, and the one that cancelled a command need not be the
 # one that reports it. Ids are unique in the gateway's process. The oldest are dropped.
-_CANCELLED: Dict[int, str] = {}
+_CANCELLED: Dict[int, Tuple[str, Optional[float]]] = {}
 _CANCELLED_MAX = 10000
 
 
-def _remember(session: Any, cancelled: List[Dict[str, Any]], kind: str) -> None:
+def _remember(session: Any, cancelled: List[Dict[str, Any]], kind: str,
+              limit_s: Optional[float] = None) -> None:
     """Record why the commands (``{id, ...}`` from the backend) were cancelled."""
     reasons = dict(getattr(session, "cancelled_why", None) or {})
     for c in cancelled:
         if c.get("id") is not None:
-            reasons[int(c["id"])] = _CANCELLED[int(c["id"])] = kind
+            reasons[int(c["id"])] = kind
+            _CANCELLED[int(c["id"])] = (kind, limit_s)
     while len(_CANCELLED) > _CANCELLED_MAX:
         _CANCELLED.pop(next(iter(_CANCELLED)))
     session.cancelled_why = reasons
@@ -264,8 +283,16 @@ def step_limit_s() -> Optional[float]:
     return float(limit) if limit and limit > 0 else None
 
 
-def _step_text() -> str:
-    return STEP_TIMEOUT_TEXT.format(limit=step_limit_s() or 0)
+def _why(command_id: Any) -> Optional[str]:
+    return _CANCELLED.get(int(command_id or 0), (None, None))[0]
+
+
+def _step_text(command_id: Any = None, line: Any = None, file: Optional[str] = None) -> str:
+    """The message of a step stopped at its limit; ``file`` for a step of an imported file."""
+    limit = _CANCELLED.get(int(command_id or 0), (None, None))[1] or step_limit_s() or 0
+    if file:
+        return IMPORT_STEP_TIMEOUT_TEXT.format(line=line, file=file, limit=limit)
+    return STEP_TIMEOUT_TEXT.format(limit=limit)
 
 
 def _interrupted(cmd: Dict[str, Any]) -> bool:
@@ -299,19 +326,20 @@ def annotate_report(session: Any, report: Optional[Dict[str, Any]],
     still = set(lines)
     for entry in report.get("imports") or []:  # imported files synced with this one
         for err in entry.get("errors") or []:
-            reason = None if err.get("text") else _CANCELLED.get(int(err.get("id") or 0))
+            reason = None if err.get("text") else _why(err.get("id"))
             if reason:
                 kinds.add(reason)
-                err["text"] = _step_text() if reason == ERROR_KIND_STEP_TIMEOUT else _text()
+                err["text"] = (_step_text(err.get("id"), err.get("line"), entry.get("file"))
+                               if reason == ERROR_KIND_STEP_TIMEOUT else _text())
     for cmd in report.get("commands") or []:
         line = cmd.get("node_line") or cmd.get("line")
         cid = cmd.get("id")
         reason = reasons.get(int(cid)) if cid is not None else None
         if reason is None and cmd.get("canceled"):  # by another session with this file
-            reason = _CANCELLED.get(int(cid or 0))
+            reason = _why(cid)
         if cmd.get("status") == "failed":
             if reason == ERROR_KIND_STEP_TIMEOUT:
-                _add_message(cmd, _step_text())
+                _add_message(cmd, _step_text(cid))
                 kinds.add(ERROR_KIND_STEP_TIMEOUT)
             elif reason == ERROR_KIND_MEMORY or line in lines or (during and _interrupted(cmd)):
                 _add_message(cmd, _text())

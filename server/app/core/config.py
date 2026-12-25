@@ -238,6 +238,9 @@ class Memory:
     # STEP_TIME_LIMIT_S seconds (the guard looks every GUARD_INTERVAL_S) is cancelled and
     # reported failed (error_kind "step_timeout"). 0 = no limit.
     STEP_TIME_LIMIT_S: Final = float(os.getenv("ISABELLE_STEP_TIME_LIMIT_S", "0"))
+    # The limit for a command of an imported file (at least STEP_TIME_LIMIT_S; off with it).
+    IMPORT_STEP_TIME_LIMIT_S: Final = float(
+        os.getenv("ISABELLE_IMPORT_STEP_TIME_LIMIT_S", "300"))
     # cgroup limits (services/cgroup_scope.py, D3/D4): "auto" puts every session prover and
     # every `isabelle build` into its own systemd scope when `systemd-run --user` works at
     # start-up (else no scope and a warning); "off" never does.

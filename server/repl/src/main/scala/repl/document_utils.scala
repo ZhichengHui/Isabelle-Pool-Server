@@ -45,7 +45,7 @@ object Document_Utils {
    *  for every syntactic or read-what-is-there query (command structure, source,
    *  markup, results already present): those must not block behind a running command. */
   private def node_snapshot(session: Headless.Session, node_name: Document.Node.Name): Document.Snapshot =
-    session.await_stable_snapshot().switch(node_name)
+    Stable_Snapshot.await(session).switch(node_name)
 
   /** Snapshot after waiting — at most `budget_ms` — for EVERY command in the node to be
    *  consolidated. Returns (snapshot, settled). Never unbounded: a still-running command
@@ -274,7 +274,7 @@ object Document_Utils {
     val start_ms = System.currentTimeMillis()
     val deadline = start_ms + wall_budget_ms
 
-    def snap(): Document.Snapshot = session.await_stable_snapshot().switch(node_name)
+    def snap(): Document.Snapshot = Stable_Snapshot.await(session).switch(node_name)
 
     var snapshot = snap()
     val timed_out =

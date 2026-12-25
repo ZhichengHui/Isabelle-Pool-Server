@@ -194,7 +194,8 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   private var file_sync: Option[File_Sync] = None
 
   /** Sync the theory file `path` and everything it imports from disk; report on all of it. */
-  def sync_file(path: String, wall_budget_ms: Long): Chunk_Report = {
+  def sync_file(path: String, wall_budget_ms: Long): Chunk_Report = report_within(wall_budget_ms) {
+    val deadline = System.currentTimeMillis() + wall_budget_ms
     val files = file_sync.getOrElse {
       val f = new File_Sync(session)
       file_sync = Some(f)
@@ -208,12 +209,37 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
     thy_info.reset_to_fresh_base(Document_Utils.node_source(session, node))
     thy_info.set_header_processed(true)
     current_thy_info = Some(thy_info)
-    files.report(wall_budget_ms)
+    files.report((deadline - System.currentTimeMillis()) max 0L)
   }
+
+  /** A report whose waits for the prover all end with the budget: when the prover has not even
+   *  taken over the text by then, a timed-out report that says what it is loading. */
+  private def report_within(budget_ms: Long)(report: => Chunk_Report): Chunk_Report =
+    try Stable_Snapshot.within(budget_ms)(report)
+    catch {
+      case exn: Stable_Snapshot.Not_Ready =>
+        Chunk_Report(false,
+          Json_Reports.empty_chunk_fields() ++
+            JSON.Object("timed_out" -> true, "elapsed_ms" -> budget_ms, "error" -> exn.getMessage),
+          true)
+    }
+
+  /** Print results within the budget; false also when the prover has not taken over the text. */
+  private def output_within(budget_ms: Long)(output: => Boolean): Boolean =
+    try Stable_Snapshot.within(budget_ms)(output)
+    catch { case _: Stable_Snapshot.Not_Ready => false }
+
+  /** Why a query has no theory to look at. */
+  private def no_theory: String =
+    Stable_Snapshot.pending(session).getOrElse("no theory entered")
 
   /** The nodes whose commands run on behalf of this session (memory guard). */
   def checked_nodes: List[Document.Node.Name] =
-    file_sync.map(_.nodes).filter(_.nonEmpty).getOrElse(current_thy_info.map(_ => current_thy_node_name).toList)
+    file_sync.map(_.nodes).filter(_.nonEmpty).getOrElse(shown_node.toList)
+
+  /** The file being shown, also while it is being synced (`current_thy_info` is empty then). */
+  def shown_node: Option[Document.Node.Name] =
+    file_sync.flatMap(_.shown).orElse(current_thy_info.map(_ => current_thy_node_name))
 
   /** File_Sync.query on the synced file; None when the command must be inserted instead. */
   def query_file(text: String, budget_ms: Long): Option[Boolean] =
@@ -231,7 +257,7 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
     val node = Document_Utils.thy_node_name(thy_name, dir, Edit_Utils.document_qualifier(field))
     if (!session_thys.contains(thy_name)) {
       // stable: the edits of an earlier release_shared of this node are applied
-      val nodes = session.await_stable_snapshot().version.nodes
+      val nodes = Stable_Snapshot.await(session).version.nodes
       val loaded = nodes.domain.exists(n => (n == node || n.theory == node.theory) && nodes(n).commands.nonEmpty)
       if (loaded)
         error(s"Theory ${node.theory} is already loaded in the prover this task group shares " +
@@ -252,7 +278,7 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
    *  it entered and make them not required (so nothing of them runs any more; the same as
    *  Headless.Theory.purge_edits), forget its overlays and claims. The session and the
    *  other backends' nodes are untouched. Safe to call twice and on a dead session. */
-  def release_shared(): Unit = {
+  def release_shared(): Unit = Stable_Snapshot.unlimited {
     overlays.clear()
     file_sync.foreach { files =>
       try files.release()
@@ -296,12 +322,14 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
    *  still running (output partial). True when no theory is entered. */
   def output_current_node_results(budget_ms: Long): Boolean =
     current_thy_info.forall(thy_info =>
-      Document_Utils.output_node_results(
-        session,
-        current_thy_node_name,
-        thy_info.last_insertion_line,
-        budget_ms
-      )
+      output_within(budget_ms) {
+        Document_Utils.output_node_results(
+          session,
+          current_thy_node_name,
+          thy_info.last_insertion_line,
+          budget_ms
+        )
+      }
     )
 
   /** Print only the results of the commands of the most recent insertion (the transient
@@ -309,12 +337,14 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
    *  to settle; false when the budget expired with a command still running. */
   def output_current_query_results(budget_ms: Long): Boolean =
     current_thy_info.forall(thy_info =>
-      Document_Utils.output_query_results_since(
-        session,
-        current_thy_node_name,
-        thy_info.last_insertion_line,
-        budget_ms
-      )
+      output_within(budget_ms) {
+        Document_Utils.output_query_results_since(
+          session,
+          current_thy_node_name,
+          thy_info.last_insertion_line,
+          budget_ms
+        )
+      }
     )
 
   /** The current theory's most recent text edit (None when nothing was inserted
@@ -326,12 +356,14 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   def chunk_status_report(wall_budget_ms: Long): Chunk_Report =
     current_thy_info match {
       case Some(thy_info) =>
-        Document_Utils.node_status_report(
-          session,
-          current_thy_node_name,
-          thy_info.last_insertion_line,
-          wall_budget_ms
-        )
+        report_within(wall_budget_ms) {
+          Document_Utils.node_status_report(
+            session,
+            current_thy_node_name,
+            thy_info.last_insertion_line,
+            wall_budget_ms
+          )
+        }
       case None =>
         Chunk_Report(false, Json_Reports.empty_chunk_fields())
     }
@@ -341,13 +373,13 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   def command_at_line(line: Int): String =
     current_thy_info match {
       case Some(_) => Document_Utils.command_at_line_json(session, current_thy_node_name, line)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   def goals_at_line(line: Int): String =
     current_thy_info match {
       case Some(_) => Document_Utils.goals_at_line_json(session, overlays, current_thy_node_name, line)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   /** Snapshot/Rendering-based position queries (hover / go-to-definition) and the
@@ -356,13 +388,13 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   def hover_at(line: Int, col: Int): String =
     current_thy_info match {
       case Some(_) => Document_Utils.hover_at_json(session, current_thy_node_name, line, col)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   def definition_at(line: Int, col: Int): String =
     current_thy_info match {
       case Some(_) => Document_Utils.definition_at_json(session, current_thy_node_name, line, col)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   /** Sledgehammer hosted on the command with the given report index (fill_sorries). */
@@ -370,14 +402,14 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
     current_thy_info match {
       case Some(_) =>
         Document_Utils.sledgehammer_at_command_json(session, overlays, current_thy_node_name, index, subgoal, timeout_s, max_proofs, provers)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   def sledgehammer_at(line: Int, subgoal: Int, timeout_s: Int): String =
     current_thy_info match {
       case Some(_) =>
         Document_Utils.sledgehammer_at_json(session, overlays, current_thy_node_name, line, subgoal, timeout_s)
-      case None    => Json_Reports.line_query_not_found("no theory entered")
+      case None    => Json_Reports.line_query_not_found(no_theory)
     }
 
   /** Host command for the "current state" overlay queries of Backend_Probes: the
@@ -526,8 +558,10 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
               // prefix_failed) with it, so a command above the edit that still
               // fails must stay in it. Unchanged commands are already settled, so
               // this adds no waiting.
-              Right(Document_Utils.node_status_report(
-                session, node_name, 1, wall_budget_ms, absolute_lines = true))
+              Right(report_within(wall_budget_ms) {
+                Document_Utils.node_status_report(
+                  session, node_name, 1, wall_budget_ms, absolute_lines = true)
+              })
             }
         }
       case _ => Left("no_begun_theory")
