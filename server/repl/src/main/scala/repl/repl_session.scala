@@ -220,7 +220,7 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
       case exn: Stable_Snapshot.Not_Ready =>
         Chunk_Report(false,
           Json_Reports.empty_chunk_fields() ++
-            JSON.Object("timed_out" -> true, "elapsed_ms" -> budget_ms, "error" -> exn.getMessage),
+            JSON.Object("timed_out" -> true, "elapsed_ms" -> budget_ms, "error" -> exn.text),
           true)
     }
 

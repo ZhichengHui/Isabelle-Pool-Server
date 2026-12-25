@@ -31,7 +31,7 @@ object Initial_Load {
           try unfinished(session)
           catch {
             case not_ready: Stable_Snapshot.Not_Ready =>  // nothing is known of the files yet
-              error(s"$NOT_FINISHED after ${limit.seconds.toInt} s: ${not_ready.getMessage}")
+              error(s"$NOT_FINISHED after ${limit.seconds.toInt} s: ${not_ready.text}")
           }
         // a shared prover goes on living: take back what nobody else needs
         val (purged, _) = session.resources.purge_theories(Some(open.map(_._1)))

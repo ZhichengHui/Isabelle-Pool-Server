@@ -12,9 +12,15 @@ import httpx
 
 URL, DIR, CASES = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3:]
 FAILED = []
-LOOP = 'ML_val \\<open>let fun loop () = (OS.Process.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n'
-# reports an error, then goes on running
-ERROR_LOOP = LOOP.replace("in loop ()", 'in (Output.error_message "early error"; loop ())')
+LOOP = 'ML_val \\<open>let fun loop () = (Isabelle_Thread.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n'
+# a proof method that reports an error (of a forked part), then goes on running
+METHOD = """method_setup early = \\<open>Scan.succeed (fn _ =>
+  let
+    val _ = Execution.fork {name = "early", pos = Position.thread_data (), pri = 0}
+      (fn () => error "early error");
+    fun loop () = (Isabelle_Thread.sleep (seconds 0.1); loop ());
+  in loop () end)\\<close>
+"""
 
 
 def check(name, ok, detail=""):
@@ -30,12 +36,10 @@ class File:
         self.dir = os.path.join(DIR, case)
         os.makedirs(self.dir)
         self.http = httpx.Client(base_url=URL, timeout=300)
-        r = self.http.post("/api/v1/sessions", json={"theories": ["Main"], "field": "HOL"})
+        r = self.http.post("/api/v1/sessions/acquire", json={
+            "theories": ["Main"], "field": "HOL", "task_group": case, "reuse_dirty": False})
         r.raise_for_status()
-        self.sid = r.json()["session_id"]
-        r = self.http.post(f"/api/v1/sessions/{self.sid}/acquire", json={})
-        lease = r.json().get("lease_id") if r.status_code == 200 else None
-        self.headers = {"X-Lease-Id": lease} if lease else {}
+        self.sid, self.headers = r.json()["session_id"], {"X-Lease-Id": r.json()["lease_id"]}
 
     def write(self, name, imports, body):
         with open(os.path.join(self.dir, name + ".thy"), "w", encoding="utf-8") as f:
@@ -78,11 +82,29 @@ def imported():
 
 def error_first():
     f = File("error_first")
-    f.write("Own", "Main", ERROR_LOOP)
+    f.write("Method", "Main", METHOD)
+    f.write("Own", "Method", 'lemma "True"\n  apply early\n  done\n')
     body, took = until_stopped(f, "Own", 45)
     check("a command that reported an error and still runs is stopped",
           body.get("error_kind") == "step_timeout",
           f"{took:.0f} s {json.dumps((body.get('report') or {}).get('commands'))[:500]}")
+    f.close()
+
+
+def clock():
+    """The time of a running step goes on while a later sync loads many theories."""
+    f = File("clock")
+    f.write("Base", "Main", LOOP)
+    f.write("Top", "Base", 'lemma "True" by simp\n')
+    start = time.time()
+    f.load("Top", 1)
+    time.sleep(20)
+    f.write("Top", 'Base "HOL-Probability.Probability"', 'lemma "True" by simp\n')
+    waiting = "theories from source" in str(f.load("Top", 1)[1].get("error"))
+    body, _ = until_stopped(f, "Top", 100)
+    check("a step is stopped although the file is being synced",
+          waiting and body.get("error_kind") == "step_timeout",
+          f"{time.time() - start:.0f} s, see the time of the stop in the server's log")
     f.close()
 
 
@@ -98,7 +120,7 @@ def loading():
     f.close()
 
 
-for case in CASES or ["imported", "error_first", "loading"]:
+for case in CASES or ["imported", "error_first", "clock", "loading"]:
     globals()[case]()
 print("RESULT", "FAILED: " + "; ".join(FAILED) if FAILED else "ALL PASS", flush=True)
 sys.exit(bool(FAILED))

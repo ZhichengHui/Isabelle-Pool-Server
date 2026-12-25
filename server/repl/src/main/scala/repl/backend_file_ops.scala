@@ -204,6 +204,6 @@ trait Backend_File_Ops { this: ReplBackend =>
   private def line_query(answer: => String): String = {
     Repl_Output.reset()
     try answer
-    catch { case exn: Stable_Snapshot.Not_Ready => Json_Reports.line_query_not_found(exn.getMessage) }
+    catch { case exn: Stable_Snapshot.Not_Ready => Json_Reports.line_query_not_found(exn.text) }
   }
 }

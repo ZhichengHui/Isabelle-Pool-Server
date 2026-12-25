@@ -10,7 +10,7 @@ import isabelle._
  *  later call of the session waits behind it. */
 object Stable_Snapshot {
   /** The limit passed; the message says what the prover is loading. */
-  final class Not_Ready(message: String) extends Exn.User_Error(message)
+  final class Not_Ready(val text: String) extends Exn.User_Error(text)
 
   /** For waits outside `within`: below the time Python waits for a call by default (30 s). */
   private val DEFAULT_MS = 20000L
