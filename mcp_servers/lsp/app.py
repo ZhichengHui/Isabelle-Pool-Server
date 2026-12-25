@@ -240,12 +240,12 @@ async def isabelle_query(file_path: str, command: str, timeout_s: float = 60) ->
     outside the query, so name its facts and constants as the theory knows them, qualified
     by the locale or named context (`thm my_locale.my_def`, `thm_oracles my_locale.my_lemma`;
     the short name gives `Undefined fact`); a block still open at the end of the file is
-    inside it. While commands of the file or of a file it imports are not finished, the query
-    is not run: the answer (error `not_finished`) names them. `timeout_s` is the time limit of
+    inside it. While commands of the file are not finished, or wait for a file it imports, the
+    query is not run: the answer (error `not_finished`) names them. `timeout_s` is the time limit of
     the query itself (seconds, default 60, at most 600).
     """
     binding, _ = await _bound_synced(file_path, brief=True)
-    waiting = check_state.unfinished(binding)
+    waiting = check_state.blocks_queries(binding)
     if waiting:
         return _j({"success": False, "error": "not_finished", "output": None,
                    "detail": "The query was not run, because it runs after everything the file contains "

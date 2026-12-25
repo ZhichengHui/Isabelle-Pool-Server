@@ -245,6 +245,12 @@ def test_a_query_answers_at_once_while_something_is_unfinished(ips):
     assert out["success"] and [t for _, t in ips.queries] == [60, 5, lsp.QUERY_MAX_S]
 
 
+def test_a_query_runs_while_only_a_proof_of_an_import_is_left(ips):
+    ips.report = {**IMPORT_RUNS, "commands": OK["commands"]}  # the file itself is finished
+    _, out = _call(lsp.isabelle_query, ips.file, "thm TrueI")
+    assert out["success"] and ips.queries == [("thm TrueI", 60)]
+
+
 def test_multi_attempt_does_not_open_a_file(ips):
     from mcp_servers.lsp.attempt_tools import isabelle_multi_attempt
 

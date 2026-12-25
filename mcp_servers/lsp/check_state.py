@@ -59,6 +59,16 @@ def unfinished(binding: Any) -> Optional[str]:
     return ", ".join(parts)
 
 
+def blocks_queries(binding: Any) -> Optional[str]:
+    """`unfinished`, when a command of the file itself is among it: a query runs after all of them.
+    With only a proof of an imported file left (checked in parallel), the query can run: None."""
+    rep = binding.last_report or {}
+    own = rep.get("commands") or []
+    if own and not any(c.get("status") in _OPEN for c in own):
+        return None
+    return unfinished(binding)
+
+
 def _errors(rep: Dict[str, Any]) -> Tuple[int, int]:
     """Failed commands in the file, and in the files it imports."""
     return (sum(1 for c in rep.get("commands") or [] if c.get("status") == "failed"),
