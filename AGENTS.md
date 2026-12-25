@@ -165,7 +165,8 @@ repo_root/
 │       │   ├── build_verify.py     # isabelle build big-step verifier
 │       │   ├── threaded_backend.py # serialises Py4J calls per session on one worker thread
 │       │   ├── memory_monitor.py   # cgroup memory admission
-│       │   ├── heap_pool.py        # verified per-project heaps (isabelle build -b), task-group tenancy
+│       │   ├── heap_pool.py        # verified per-project heaps (isabelle build -b), task-group tenancy;
+│       │   │                       #   heap_builds.py (background builds), heap_freshness.py (staleness), heap_images.py
 │       │   ├── theory_parsing.py   # canonical theory-header parsing (also POST /parse_theory_header)
 │       │   ├── success_checker.py, theory_chunks.py, internal_models.py, unicode_normaliser.py
 │       ├── static/admin.html       # admin console
@@ -234,7 +235,7 @@ All variables are read from `server/app/core/config.py` unless noted; `.env.exam
 | `ISABELLE_TIMEOUT_BACKEND_GRACE` | 10 | Python future timeout = request timeout + this, so the JVM's own timeout result (with rollback) arrives first. |
 | `ISABELLE_REPL_SUBGOALS_TIMEOUT` / `_LOCAL_FACTS_TIMEOUT` / `_GLOBAL_FACTS_TIMEOUT_MINUTES` / `ISABELLE_REPL_SETTLE_TIMEOUT` | 20 / 20 / 5 / 60 | Overlay-query and settle budgets (read by both Python and the Scala gateway; ENV-1 in ISSUES.md notes a case where a command-line value did not reach the JVM). |
 | `ISABELLE_REPL_GATEWAY_POLL_INTERVAL` / `_POLL_TIMEOUT` / `_TERMINATE_WAIT`, `ISABELLE_BACKEND_EXIT_TIMEOUT` / `_JOIN_TIMEOUT` / `_QUEUE_POLL`, `ISABELLE_PY4J_READ_TIMEOUT` | 0.1 / 20 / 3, 60 / 5 / 0.1, 900 | Gateway spawn/exit and Py4J plumbing. |
-| `ISABELLE_HEAP_POOL_DIR` / `ISABELLE_HEAP_POOL_ALLOWED_ROOTS` / `ISABELLE_HEAP_POOL_BUILD_TIMEOUT_S` / `ISABELLE_MAX_CONCURRENT_BUILDS` / `ISABELLE_HEAP_POOL_GC_IMAGES` | /root/.isabelle/heap_pool / /app:/root/.isabelle / 3600 / 4 / true | Heap pool. |
+| `ISABELLE_HEAP_POOL_DIR` / `ISABELLE_HEAP_POOL_ALLOWED_ROOTS` / `ISABELLE_HEAP_POOL_BUILD_TIMEOUT_S` / `ISABELLE_MAX_CONCURRENT_BUILDS` / `ISABELLE_HEAP_POOL_GC_IMAGES` | /root/.isabelle/heap_pool / /app:/root/.isabelle / 14400 / 4 / true | Heap pool. |
 | `ISABELLE_SERVER_HOST` / `PORT` | 0.0.0.0 / 8000 | Uvicorn bind address/port. |
 | `ISABELLE_SERVER_LOG_LEVEL` / `LOG_DIR` / `LOG_FILE` / `MAX_LOG_SIZE_BYTES` / `LOG_BACKUP_COUNT` / `ENABLE_FILE_LOGGING` | INFO / logs / server.log / 10 MB / 5 / true | Logging and rotation. |
 | `ISABELLE_SERVER_REQUEST_ID_HEADER` | X-Request-ID | Header used for request correlation. |
@@ -273,7 +274,7 @@ What the modules guard:
 | `test_input_guards.py`, `test_security_inputs.py` | ML-execution denylist, safe names, heap roots (Bugs 12, 13); the HTTP-layer payload matrix incl. theory-name injection (Bug 23). |
 | `test_checkpoint_restore.py` | Checkpoint ids validated, all-or-nothing restore (Bug 22). |
 | `test_document_sync.py`, `test_readonly_mode_server_prep.py`, `test_theory_parsing.py` | Incremental `load_document` sync, read-only-mode server prep, canonical header parser and its consumers. |
-| `test_heap_pool.py` | Heap pool with a faked `isabelle build`. |
+| `test_heap_pool.py`, `test_heap_builds.py` | Heap pool with a faked `isabelle build` (`heap_fakes.py`): registry and gates; background builds, staleness, names. |
 | `test_mcp_lsp_server.py`, `test_mcp_tools_smoke.py` | LSP pool logic (scratch bracket, single-flight bindings, clean-only reuse — Bugs 17, 19, 20, 21); both MCP servers spawned in-process with their full tool surface and descriptions (Bug 24). |
 | `test_client_paths.py` | The async client hits the server's real routes (httpx MockTransport). |
 | `test_phase2_phase3_fixes.py`, `test_mcp_comparison_fixes.py`, `test_lsp_runner.py` | Earlier audit fixes; MCP-comparison harness and its LSP runner. |

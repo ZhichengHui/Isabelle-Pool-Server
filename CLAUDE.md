@@ -494,7 +494,7 @@ repo_root/
 │       │   ├── internal_models.py # Internal domain models
 │       │   ├── theory_chunks.py   # Command preview helpers
 │       │   ├── theory_parsing.py  # Canonical theory-header parsing (also POST /parse_theory_header)
-│       │   ├── heap_pool.py       # Verified per-project heaps (isabelle build -b)
+│       │   ├── heap_pool.py       # Verified per-project heaps (+ heap_builds.py: background builds, heap_freshness.py)
 │       │   ├── memory_monitor.py  # cgroup memory admission gate (+ gateway_children_rss for ATP attribution)
 │       │   ├── memory_hooks.py    # run_with_memory_hooks / track_atps around backend calls (api/v1 re-exports)
 │       │   ├── fill_sorries.py    # fill_sorries job: per-session sledgehammer on every sorry, patch, ETA
