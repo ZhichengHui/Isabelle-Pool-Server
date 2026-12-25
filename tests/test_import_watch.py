@@ -87,7 +87,7 @@ def _pool(monkeypatch, tmp_path):
             log["loaded"].append(sid)
             return {"report": {"success": True, "commands": []}}
 
-    async def ctx(c, text, canon, heap_session):
+    async def ctx(c, text, canon, heap_session, *_):
         return [b[:-4]], "HOL", ()
 
     p = pool_mod.LspPool()

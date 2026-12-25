@@ -311,6 +311,13 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 f"memory, or a dead prover): {tools.reopen}."
             ],
         }
+    if status == 500 and error == "session_start_failed":
+        return {
+            "error": error,
+            "detail": info["detail"],
+            "advice": ["No session was started for this file; `detail` is what Isabelle says. A ROOT file, "
+                       "an import or a heap named there has to be changed: the same call fails again."],
+        }
     return {
         "error": f"http_{status}" if status else type(exc).__name__,
         "detail": info["detail"],

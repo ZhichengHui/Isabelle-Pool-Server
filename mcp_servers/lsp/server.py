@@ -15,7 +15,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from ..common import ToolNames, dump_json, make_guard
-from . import heap_state, opening
+from . import check_state, heap_state, opening
 from .config import Config
 from .reminders import reminder
 from .pool import LspPool, canonical_path
@@ -99,6 +99,7 @@ def _answer_opening(fn: _F) -> _F:
             return dump_json(e.info)
         except httpx.TimeoutException as e:  # its own text is empty
             return dump_json({
+                "state": check_state.CHECKING,
                 "error": "server_timeout",
                 "detail": f"The Isabelle Pool Server did not answer a request within "
                           f"{Config.HTTP_TIMEOUT:.0f} s ({type(e).__name__}), so there is no result: "
@@ -231,11 +232,12 @@ async def _bound(file_path: str, *how: Any):
         pool, canonical_path(file_path), lambda: pool.get_binding(file_path, *how))
 
 
-async def _bound_synced(file_path: str, *how: Any):
-    """get_binding + sync — the preamble of every file-scoped tool, within the same time."""
+async def _bound_synced(file_path: str, *how: Any, brief: bool = False):
+    """get_binding + sync — the preamble of every file-scoped tool, within the same time.
+    `brief`: do not wait again for commands the last check left unfinished (LspPool.sync)."""
 
     async def work():
         binding = await pool.get_binding(file_path, *how)
-        return binding, await pool.sync(binding)
+        return binding, await (pool.sync(binding, brief=True) if brief else pool.sync(binding))
 
     return await opening.bounded(pool, canonical_path(file_path), work)

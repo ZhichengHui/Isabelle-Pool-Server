@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from server.app.services.heap_pool import default_isabelle as _isabelle
 
@@ -235,13 +235,20 @@ def current(name: str, imgs: Dict[str, Path], dirs: Tuple[str, ...]) -> bool:
     return ok
 
 
-def selection(imports: List[str], field: Optional[str], dirs: Tuple[str, ...] = ()) -> Dict[str, Any]:
+def qualified(imports: Iterable[str]) -> Set[str]:
+    """The session-qualified ones of `imports`, without quotes."""
+    return {m.group(1) for m in (_QUALIFIED.match(i) for i in imports) if m}
+
+
+def selection(imports: List[str], field: Optional[str], dirs: Tuple[str, ...] = (),
+              heap_dirs: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """The image to start on for `imports` (see the module docstring), as {field, from_source,
     stale}: `from_source` are the qualified imports the chosen image does not contain (the session
     loads them from source), `stale` the images that contain all of them but are out of date (a
     source changed after the build; empty when one is chosen), `field_stale` whether the proposed
-    field is one of them: then the session cannot start at all, and `from_source` is every import."""
-    wanted = {m.group(1) for m in (_QUALIFIED.match(i) for i in imports) if m}
+    field is one of them: then the session cannot start at all, and `from_source` is every import.
+    `heap_dirs`: the ROOT directories of heaps Isabelle does not know by itself (heap_advice.py)."""
+    wanted = qualified(imports)
     if not wanted:
         return {"field": field, "from_source": [], "stale": [], "field_stale": False}
     stale: List[str] = []
@@ -251,7 +258,8 @@ def selection(imports: List[str], field: Optional[str], dirs: Tuple[str, ...] = 
         candidates = ([field] if field in covering else []) + [
             s for s in sorted(covering, key=lambda s: len(theories(s, imgs))) if s != field]
         for s in candidates:
-            if current(s, imgs, dirs):
+            own = (heap_dirs or {}).get(s)
+            if current(s, imgs, dirs if own is None or own in dirs else (*dirs, own)):
                 return {"field": s, "from_source": [], "stale": [], "field_stale": False}
             stale.append(s)
         have = theories(field, imgs) if field in imgs else set()

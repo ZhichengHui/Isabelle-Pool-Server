@@ -582,6 +582,7 @@ def test_multi_attempt_candidate_reports_memory_pressure(tmp_path):
     lsp_app, fake = _lsp_app_with_fake()
     f = tmp_path / "Fan.thy"
     f.write_text("theory Fan imports Main begin\nlemma a: True by simp\nend\n")
+    asyncio.run(lsp_app.isabelle_open(str(f)))
     fake.fail_create_503 = True  # every scratch create is refused
     out = json.loads(
         asyncio.run(
@@ -668,6 +669,7 @@ def test_scratch_sessions_start_on_the_same_image(tmp_path, monkeypatch):
         'theory Primes imports "HOL-Computational_Algebra.Primes" begin\n'
         "lemma a: True by simp\nend\n"
     )
+    asyncio.run(lsp_app.isabelle_open(str(f)))
     asyncio.run(
         lsp_app.isabelle_multi_attempt(
             file_path=str(f), line=2, candidates=["lemma b: True by simp"]

@@ -27,6 +27,7 @@ from .scratch_names import rename_header, scratch_name
 from .pool import field_for, header_fields, header_text
 
 from .attempt_tools import isabelle_multi_attempt  # noqa: F401  (registers it on `mcp`)
+from . import check_state
 from . import fill_tools  # noqa: F401  (registers the fill_sorries tools on `mcp`)
 from . import memory_tools  # noqa: F401  (registers the memory tools on `mcp`)
 from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound, _bound_synced, mcp, pool, synced_tool, tool  # noqa: F401
@@ -34,6 +35,8 @@ from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound, _bound_sy
 
 # isabelle_sledgehammer: the provers' time limit is capped here (plan C2).
 SLEDGEHAMMER_MAX_S = 120
+# isabelle_query: the largest time limit of one query (below Config.HTTP_TIMEOUT).
+QUERY_MAX_S = 600.0
 
 
 # ------------------------------------------------------------------ lifecycle
@@ -113,6 +116,11 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
 
     severity: 'error' | 'warning' | None (both).
 
+    Read `state` first. `clean`: everything was checked without an error; `errors`: everything was
+    checked and there are errors, in this file or in an imported one; `still checking`: not
+    finished, so there is no result yet, also when no message is listed: `state_detail` says what
+    it waits for (file, line, seconds, commands left); call again.
+
     used_sorry is true iff a `sorry` (or `oops`) command of the file was executed — it
     covers the whole file, also when the last edit re-checked only the end of it. `success`
     also needs every theory imported from source to be free of errors; `imported_files` lists
@@ -145,6 +153,7 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
                 "text": msg.get("text"),
             })
     result: Dict[str, Any] = {
+        **check_state.summary(binding),
         "messages": out,
         "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
@@ -212,7 +221,7 @@ async def isabelle_source(file_path: str) -> str:
 
 
 @synced_tool()
-async def isabelle_query(file_path: str, command: str) -> str:
+async def isabelle_query(file_path: str, command: str, timeout_s: float = 60) -> str:
     """Run ONE read-only Isabelle query command against the file's synced state
     and return its output. Allowed command families (enforced server-side):
     thm / term / prop / typ / prf / full_prf, find_theorems / find_consts /
@@ -231,12 +240,22 @@ async def isabelle_query(file_path: str, command: str) -> str:
     outside the query, so name its facts and constants as the theory knows them, qualified
     by the locale or named context (`thm my_locale.my_def`, `thm_oracles my_locale.my_lemma`;
     the short name gives `Undefined fact`); a block still open at the end of the file is
-    inside it. While a command of the file is still running (`still_running`), the
-    query waits for it; with a server step time limit, at most until the server stops it.
+    inside it. While commands of the file or of a file it imports are not finished, the query
+    is not run: the answer (error `not_finished`) names them. `timeout_s` is the time limit of
+    the query itself (seconds, default 60, at most 600).
     """
-    binding, _ = await _bound_synced(file_path)
+    binding, _ = await _bound_synced(file_path, brief=True)
+    waiting = check_state.unfinished(binding)
+    if waiting:
+        return _j({"success": False, "error": "not_finished", "output": None,
+                   "detail": "The query was not run, because it runs after everything the file contains "
+                             f"and imports, and that is not finished: {waiting}. Wait for it with "
+                             "isabelle_diagnostic_messages, or change the command that does not end; "
+                             "then ask again."})
+    limit = max(1.0, min(float(timeout_s), QUERY_MAX_S))
     return _j(await pool.call(
-        binding, lambda c, sid: c.diagnostic(sid, command, lease_id=binding.lease_id)))
+        binding,
+        lambda c, sid: c.diagnostic(sid, command, timeout=limit, lease_id=binding.lease_id)))
 
 
 @synced_tool()

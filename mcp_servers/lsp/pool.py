@@ -24,7 +24,6 @@ import asyncio
 import contextlib
 import os
 import time
-from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -39,55 +38,16 @@ from ..common import (  # noqa: F401  (is_not_found re-exported)
     SessionRegistry,
     is_not_found,
 )
-from . import heap_state, idle_release, import_watch, lease_renewal, multi_file, opening, stable_hint
+from .binding import FileBinding, attempt_prefix, canonical_path  # noqa: F401  (re-exported)
+from . import check_state, heap_state, idle_release, import_watch, lease_renewal, multi_file, opening, stable_hint
 from .config import Config
+from .heap_notes import join_notes
 from .sibling_imports import (  # noqa: F401  (re-exported)
     master_dir_of, resolve_sibling_imports, sibling_imports as _sibling_imports,
 )
 from .header_context import (  # noqa: F401  (re-exported)
     field_for, file_context, header_fields, header_imports, header_text,
 )
-
-
-def canonical_path(file_path: str) -> str:
-    return os.path.realpath(os.path.expanduser(file_path))
-
-
-def attempt_prefix(text: str, line: int) -> str:
-    """The file's text BEFORE 1-based `line` (multi_attempt prefix truncation)."""
-    lines = text.splitlines()
-    return "\n".join(lines[: line - 1]) + "\n"
-
-
-@dataclass
-class FileBinding:
-    file_path: str  # canonical
-    session_id: str
-    lease_id: str
-    task_group: str
-    heap_session: Optional[str] = None
-    cached_text: Optional[str] = None
-    last_report: Optional[Dict[str, Any]] = None
-    # (node_line, kind) of each command the last report shows `running` -> the
-    # monotonic time of the load in which this MCP first saw it running (a
-    # lower bound of when it started: PIDE keeps an unchanged command running
-    # across incremental syncs).
-    running_since: Dict[Tuple[Any, Any], float] = field(default_factory=dict)
-    # the server's step time limit (s) from its last load_document answer; None = no limit.
-    # With a limit, the server stops a command that runs longer and reports it failed.
-    step_time_limit_s: Optional[float] = None
-    # shown once in the next result (server.py): e.g. that the file was reopened because an
-    # imported theory changed (import_watch.refresh)
-    heap_note: Optional[str] = None
-    heap_note_shown: bool = False
-    # import_watch.py: the project files this file imports, their state when the session started,
-    # and its digest (the scratch sessions of the file are keyed by it)
-    import_files: List[str] = field(default_factory=list)
-    import_state: Tuple[Any, ...] = ()
-    import_digest: str = ""
-    heap_outdated: Optional[Dict[str, Any]] = None  # heap_state.py
-    context: Tuple[Any, ...] = ()  # multi_file.py: the session's image and directories
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class LspPool(GymClientMixin):
@@ -98,6 +58,10 @@ class LspPool(GymClientMixin):
         self._creating: Dict[str, asyncio.Future] = {}  # in-flight binding creations (single-flight)
         self._opening: Dict[str, Tuple[asyncio.Task, float]] = {}  # opening.py
         self._open_stage: Dict[str, Tuple[str, float]] = {}  # what each open waits for
+        self._open_notes: Dict[str, Optional[str]] = {}  # the warning about what it loads from source
+        # files released because they were idle -> (task_group, heap_session): the next call
+        # reopens them with these settings
+        self._reopen: Dict[str, Tuple[str, Optional[str]]] = {}
         # scratch pool: context key -> (queue of idle sessions, created count)
         self._scratch: Dict[Tuple, asyncio.Queue] = {}
         # import digests replaced by an edit: their scratch sessions are closed (import_watch.refresh)
@@ -132,6 +96,7 @@ class LspPool(GymClientMixin):
         imports: Optional[List[str]] = None
         field: str = field_for(None)
         session_dirs: Tuple[str, ...] = ()
+        notes: List[str] = []
         try:
             with open(canon, encoding="utf-8") as f:
                 text = f.read()
@@ -139,10 +104,12 @@ class LspPool(GymClientMixin):
             text = None
         if text is not None:
             opening.stage(self, canon, opening.SELECT)
-            imports, field, session_dirs = await file_context(c, text, canon, heap_session)
+            imports, field, session_dirs = await file_context(
+                c, text, canon, heap_session, group, notes)
             imports = imports or None
+        self._open_notes[canon] = source_note = join_notes(*notes)
         if Config.MULTI_FILE:  # the document has the file's real imports, synced from disk
-            watched, imports = [], None
+            watched, imports = [], [] if heap_session else None  # []: no theory of the heap either
         else:
             try:
                 watched = await import_watch.import_files(c, imports or [], canon, session_dirs)
@@ -179,10 +146,11 @@ class LspPool(GymClientMixin):
             import_digest=import_watch.digest(watched_state),
             context=(field, tuple(session_dirs)),
         )
+        binding.heap_note = source_note
         if not resp.get("reused", False):  # a new session: it checked its imports from source
-            binding.heap_note = stable_hint.unchanged_note(
+            binding.heap_note = join_notes(source_note, stable_hint.unchanged_note(
                 stable_hint.checked_from_source(watched, heap_session, session_dirs),
-                self._source_digests)
+                self._source_digests))
         lease_renewal.ensure(self)
         idle_release.ensure(self)
         self.registry.register(
@@ -215,6 +183,12 @@ class LspPool(GymClientMixin):
         """The binding for a file, without touching its idle clock (idle_release.py)."""
         return self._bindings.get(canonical_path(file_path))
 
+    def is_open(self, file_path: str) -> bool:
+        """Whether a call on the file continues on its session: it is open, being opened, or was
+        released only because it was idle (then it is reopened with its old settings)."""
+        canon = canonical_path(file_path)
+        return any(canon in d for d in (self._bindings, self._creating, self._opening, self._reopen))
+
     async def get_binding(
         self, file_path: str, task_group: Optional[str] = None,
         heap_session: Optional[str] = None, label: Optional[str] = None,
@@ -231,6 +205,8 @@ class LspPool(GymClientMixin):
         while the first caller was still using it (docs/ISSUES.md Bug 20,
         audit MCP-3)."""
         canon = canonical_path(file_path)
+        if task_group is None and heap_session is None:
+            task_group, heap_session = self._reopen.get(canon, (None, None))
         async with self._bindings_lock:
             binding = self._bindings.get(canon)
             if binding is not None:
@@ -260,13 +236,14 @@ class LspPool(GymClientMixin):
                 if self._creating.get(canon) is fut:
                     del self._creating[canon]
 
-    async def sync(self, binding: FileBinding) -> bool:
+    async def sync(self, binding: FileBinding, brief: bool = False) -> bool:
         """Re-read the file from disk; if changed vs the cache, push it via
         load_document(report=true). Returns True if a reload happened.
 
         A file whose last load timed out is loaded again even if unchanged: the
         retained report is the state at the timeout, and the commands then
-        running may have finished since.
+        running may have finished since. With `brief` such a check only looks (BRIEF_S) and
+        does not wait for them again.
 
         On 404 (session evicted/closed server-side) the binding is recreated
         once and the load retried. Raises FileNotFoundError for a missing file.
@@ -289,6 +266,8 @@ class LspPool(GymClientMixin):
             if not Config.MULTI_FILE and text == binding.cached_text and not (
                     binding.last_report or {}).get("timed_out"):
                 return False
+            brief = (brief and text == binding.cached_text
+                     and bool((binding.last_report or {}).get("timed_out")))
             extra = {"from_disk": True} if Config.MULTI_FILE else {}
             started = time.monotonic()
             opening.stage(self, canon, opening.CHECK)
@@ -296,7 +275,7 @@ class LspPool(GymClientMixin):
             def load():
                 return c.load_document(
                     binding.session_id, text, report=True,
-                    timeout=Config.LOAD_TIMEOUT, lease_id=binding.lease_id,
+                    timeout=check_state.BRIEF_S if brief else Config.LOAD_TIMEOUT, lease_id=binding.lease_id,
                     master_dir=master_dir_of(canon), keep_on_timeout=True, **extra)
             try:
                 result = await load()
@@ -323,13 +302,9 @@ class LspPool(GymClientMixin):
             binding.cached_text = text
             binding.last_report = result.get("report") or {}
             binding.step_time_limit_s = result.get("step_time_limit_s")
-            running = {
-                (cmd.get("node_line"), cmd.get("kind"))
-                for cmd in binding.last_report.get("commands") or []
-                if cmd.get("status") == "running"
-            }
             binding.running_since = {
-                key: binding.running_since.get(key, started) for key in running
+                key: binding.running_since.get(key, started)
+                for key in check_state.running_keys(binding.last_report)
             }
             return changed if Config.MULTI_FILE else True
 
@@ -371,6 +346,7 @@ class LspPool(GymClientMixin):
         canon = canonical_path(file_path)
         async with self._bindings_lock:
             binding = self._bindings.pop(canon, None)
+        self._reopen.pop(canon, None)
         if binding is None:
             return False
         if destroy:
@@ -389,7 +365,9 @@ class LspPool(GymClientMixin):
         idle = self.registry.idle(min_idle_s=max_idle_s, now=now, kinds=(KIND_BINDING,))
         released = []
         for path in [e.owner for e in idle if isinstance(e.owner, str)]:
+            held = self.peek_binding_quiet(path)
             if await self.close_binding(path, destroy=Config.SHARED_PROVER):
+                self._reopen[canonical_path(path)] = (held.task_group, held.heap_session)
                 released.append(path)
         return released
 
