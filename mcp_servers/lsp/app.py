@@ -425,17 +425,9 @@ async def isabelle_run_code(
 # ------------------------------------------------------------------ heap tools
 
 
-@tool()
-async def isabelle_build_heap(
-    task_group: str, project: str, session_name: Optional[str] = None,
-) -> str:
-    """Build (or rebuild) the verified heap for a project dir (its top-level
-    .thy files) under a task group — `isabelle build -b`; build passing IS the
-    verification gate. Long-running. Then open files with
-    isabelle_open(file_path, task_group=..., heap_session=<name>)."""
-    c = await pool.client()
+async def _heap_call(request) -> str:
     try:
-        return _j(await c.heap_build(task_group, project, session_name=session_name))
+        return _j(await request)
     except Exception as e:  # noqa: BLE001
         status = getattr(getattr(e, "response", None), "status_code", None)
         detail = ""
@@ -443,20 +435,55 @@ async def isabelle_build_heap(
             detail = e.response.json().get("detail", "")  # type: ignore[union-attr]
         except Exception:
             detail = str(e)
-        return _j({"error": detail, "status_code": status})
+        return _j({"error": detail or type(e).__name__, "status_code": status})
 
 
 @tool()
-async def isabelle_heap_status(task_group: Optional[str] = None, project: Optional[str] = None) -> str:
-    """Heap status. With project (+task_group): the full manifest (theory
-    files with sha256/mtime, ROOT text, fingerprint, status, build log tail).
+async def isabelle_build_heap(
+    task_group: str, project: str, session_name: Optional[str] = None, replace: bool = False,
+) -> str:
+    """Build (or rebuild) the verified heap for a project dir (its top-level
+    .thy files, or a session of its ROOT) under a task group — `isabelle build
+    -b`; build passing IS the verification gate. The build runs on the server;
+    this call returns within a minute with `state`: building | queued (call it
+    again with the same arguments to go on waiting for the SAME build; nothing
+    is started twice), built, or failed (`error`: every error line). While it
+    runs: `elapsed_s`, the `theory` started last, `build_log_tail`,
+    `time_limit_s`. isabelle_cancel_build stops it. Then open files with
+    isabelle_open(file_path, task_group=..., heap_session=<name>).
+    A session name can belong to one heap only: replace=True takes it from an
+    older heap of the same task group (built from another directory)."""
+    c = await pool.client()
+    return await _heap_call(c.heap_build(task_group, project, session_name=session_name, replace=replace))
+
+
+@tool()
+async def isabelle_cancel_build(
+    task_group: str, project: str, session_name: Optional[str] = None,
+) -> str:
+    """Stop a queued or running heap build (isabelle_build_heap) with all its
+    processes, for example when a proof in it does not end or its sources
+    changed. session_name is needed only when several run for the directory."""
+    c = await pool.client()
+    return await _heap_call(c.heap_cancel(task_group, project, session_name=session_name))
+
+
+@tool()
+async def isabelle_heap_status(
+    task_group: Optional[str] = None, project: Optional[str] = None,
+    session_name: Optional[str] = None,
+) -> str:
+    """Heap status. With project (+task_group; +session_name when the directory
+    has several heaps): `state` (queued | building | built | stale | failed),
+    `message`, `changed_files`, the live log tail of a running build, and the
+    full manifest (theory files with digests, ROOT text, fingerprint).
     Otherwise: the pool listing (one group, or all groups) PLUS
     `available_heaps` — every base session image on disk (HOL-Analysis,
     distribution heaps, pool-built), so you can see what sessions can start
     from before naming heap_session/field anywhere."""
     c = await pool.client()
     if project is not None and task_group is not None:
-        return _j(await c.get_heap(task_group, project))
+        return await _heap_call(c.get_heap(task_group, project, session_name=session_name))
     listing = await c.list_heaps(task_group)
     try:
         listing["available_heaps"] = (await c.list_available_heaps()).get("heaps", [])

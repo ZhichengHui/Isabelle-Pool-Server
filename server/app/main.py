@@ -74,6 +74,8 @@ async def lifespan(app: FastAPI):
         try:
             if guard is not None:
                 await guard.stop()
+            if getattr(app.state, "heap_pool", None) is not None:
+                await app.state.heap_pool.stop_builds()
             await sm.shutdown()
         finally:
             logger.info(

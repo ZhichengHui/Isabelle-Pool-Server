@@ -91,12 +91,13 @@ async def run(cmd: List[str], log_path: Path, timeout_s: Optional[float] = None,
         raise
 
 
-def tail(log_path: Path, n_bytes: int = 4000) -> str:
-    """The end of a build log."""
+def tail(log_path: Path, n_bytes: Optional[int] = 4000) -> str:
+    """The end of a build log (all of it with None)."""
     try:
         with open(log_path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - n_bytes))
+            if n_bytes is not None:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - n_bytes))
             return f.read().decode("utf-8", errors="replace")
     except OSError:
         return ""

@@ -21,10 +21,10 @@ from server.app.api.v1.schemas.API_models import (
     CommandRequest,
     DocumentLoadRequest,
     EnterTheoryRequest,
-    HeapBuildRequest,
     SessionAcquireRequest,
     SessionCreateRequest,
 )
+from server.app.api.v1.schemas.heap_models import HeapBuildRequest
 from server.app.api.v1.schemas.fill_models import FillSorriesRequest
 from server.app.core import input_guards
 from server.app.core.config import Heap, Server
@@ -37,6 +37,7 @@ from server.app.core.input_guards import (
     validate_safe_name,
 )
 from server.app.services.heap_pool import HeapPool, HeapRejected
+from tests.heap_fakes import fake_isabelle
 
 
 # =========================================================== SEC-2: ML guard
@@ -281,23 +282,6 @@ def test_session_requests_validate_group_and_project(tmp_path, monkeypatch):
 
 # --------------------------------------------------------- HeapPool itself
 
-class _FakeProc:
-    """`isabelle build` as build_process.start runs it (output to the given log file)."""
-    returncode = None
-    pid = -1
-
-    async def wait(self):
-        self.returncode = 0
-        return 0
-
-
-def _fake_exec(monkeypatch):
-    async def fake(*args, **kwargs):
-        kwargs["stdout"].write(b"Build OK\n")
-        return _FakeProc()
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake)
-
-
 def _project(tmp_path, body="lemma bar_lemma: True by simp"):
     proj = tmp_path / "proj"
     proj.mkdir(exist_ok=True)
@@ -308,13 +292,13 @@ def _project(tmp_path, body="lemma bar_lemma: True by simp"):
 def test_pool_manifest_path_contained(tmp_path, monkeypatch):
     pool = HeapPool(state_dir=str(tmp_path / "state"), allowed_roots=[str(tmp_path)])
     with pytest.raises(HeapRejected):
-        pool._manifest_path("../../escape", "/x")
-    ok = pool._manifest_path("alpha", "/x")
+        pool._manifest_path("../../escape", "/x", "S")
+    ok = pool._manifest_path("alpha", "/x", "S")
     assert ok.parent == (tmp_path / "state" / "alpha")
 
 
 def test_pool_build_rejects_bad_group_and_outside_project(tmp_path, monkeypatch):
-    _fake_exec(monkeypatch)
+    fake_isabelle(monkeypatch, tmp_path)
     pool = HeapPool(state_dir=str(tmp_path / "state"), allowed_roots=[str(tmp_path / "roots")])
     proj = _project(tmp_path)  # NOT under tmp_path/roots
     with pytest.raises(HeapRejected, match="outside the allowed heap roots"):
@@ -331,7 +315,7 @@ def test_pool_build_rejects_bad_group_and_outside_project(tmp_path, monkeypatch)
 
 
 def test_pool_build_rejects_ml_in_project_sources(tmp_path, monkeypatch):
-    _fake_exec(monkeypatch)
+    fake_isabelle(monkeypatch, tmp_path)
     pool = HeapPool(state_dir=str(tmp_path / "state"), allowed_roots=[str(tmp_path)])
     proj = _project(tmp_path, body='ML ‹OS.Process.system "id"›')
     with pytest.raises(HeapRejected, match="code-executing"):
@@ -419,7 +403,7 @@ def test_destructive_heap_endpoints_require_admin_token(tmp_path, monkeypatch):
 def test_build_endpoint_stays_open_without_token(tmp_path, monkeypatch):
     """Owner decision 2026-09-22: build is not token-gated (MCP isabelle_build_heap
     keeps working); it is protected by path/name validation instead."""
-    _fake_exec(monkeypatch)
+    fake_isabelle(monkeypatch, tmp_path)
     r = _router_deps()
     monkeypatch.setattr(Heap, "ALLOWED_ROOTS", [str(tmp_path)])
     pool = HeapPool(state_dir=str(tmp_path / "state"), allowed_roots=[str(tmp_path)])

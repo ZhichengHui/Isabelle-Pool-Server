@@ -25,7 +25,6 @@ SCANNED = (
 # path (posix, repo-relative) -> ceiling. Ratchet down as they are split.
 ALLOWED_OVER = {
     "server/app/services/session.py": 899,
-    "server/app/services/heap_pool.py": 673,
 }
 
 

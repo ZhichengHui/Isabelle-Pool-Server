@@ -115,7 +115,11 @@ class Heap:
     # ONE global bound for heap-pool builds (heap_pool.py, build_process.BUILD_SLOTS;
     # efficiency plan D4). Default 4.
     MAX_CONCURRENT_BUILDS: Final = int(os.getenv("ISABELLE_MAX_CONCURRENT_BUILDS", "4"))
-    BUILD_TIMEOUT_S: Final = float(_heap_env("BUILD_TIMEOUT_S", "3600"))
+    # The server stops a heap build after this many seconds (named in the answers about builds).
+    BUILD_TIMEOUT_S: Final = float(_heap_env("BUILD_TIMEOUT_S", "14400"))
+    # A build request answers after at most this long, with the state the build has then. Below the
+    # 60 s after which common MCP clients give up on a tool call.
+    BUILD_WAIT_S: Final = 45.0
     DEFAULT_TASK_GROUP: Final = "default"
     # Remove the on-disk heap image + build logs when a heap record is deleted
     # and no other pool entry references the same session name.

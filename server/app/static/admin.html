@@ -127,16 +127,16 @@ async function loadHeaps(group) {
       <td class="mono">${esc(h.project)}</td>
       <td class="status-${esc(h.status)}">${esc(h.status)}</td>
       <td>${built}</td><td class="mono">${esc((h.fingerprint || "").slice(0, 12))}</td>
-      <td><button onclick="showManifest('${esc(h.task_group)}','${esc(h.project)}')">manifest</button>
-          <button onclick="rebuild('${esc(h.task_group)}','${esc(h.project)}')">rebuild</button>
-          <button class="danger" onclick="delHeap('${esc(h.task_group)}','${esc(h.project)}')">delete</button></td>
+      <td><button onclick="showManifest('${esc(h.task_group)}','${esc(h.project)}','${esc(h.session_name)}')">manifest</button>
+          <button onclick="rebuild('${esc(h.task_group)}','${esc(h.project)}','${esc(h.session_name)}')">rebuild</button>
+          <button class="danger" onclick="delHeap('${esc(h.task_group)}','${esc(h.project)}','${esc(h.session_name)}')">delete</button></td>
     </tr>`);
   }
   if (!d.heaps.length) tb.innerHTML = '<tr><td colspan="7" class="muted">no heaps</td></tr>';
 }
 
-async function showManifest(group, project) {
-  const d = await api(`/api/v1/heaps/${enc(group)}/${project}`);
+async function showManifest(group, project, session) {
+  const d = await api(`/api/v1/heaps/${enc(group)}/${project}?session_name=${enc(session)}`);
   document.getElementById("manifest-sec").style.display = "block";
   document.getElementById("m-title").textContent = `${group} · ${project}`;
   let files = (d.theory_files || []).map(f =>
@@ -152,6 +152,7 @@ async function showManifest(group, project) {
     <h2>Theory files (${(d.theory_files || []).length})</h2>
     <table><thead><tr><th>path</th><th>sha256</th><th>mtime</th></tr></thead><tbody>${files}</tbody></table>
     <h2 style="margin-top:10px">ROOT</h2><pre>${esc(d.root_text || "")}</pre>
+    ${d.error ? `<h2>Error</h2><pre>${esc(d.error)}</pre>` : ""}
     <h2>Build log tail</h2><pre>${esc(d.build_log_tail || "(empty)")}</pre>`;
   document.getElementById("manifest-sec").scrollIntoView({behavior: "smooth"});
 }
@@ -165,21 +166,21 @@ async function buildHeap() {
   try {
     const d = await api("/api/v1/heaps/build", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({task_group: g, project: p, session_name: s || null})});
-    flash(`build ${d.status}: ${d.session_name}`);
+    flash(`build ${d.state}: ${d.session_name}`, d.state === "failed");
     loadAll();
   } catch (e) { flash(e.message, true); loadAll(); }
 }
-const rebuild = (g, p) => {
+const rebuild = (g, p, s) => {
   flash("rebuilding…");
   api("/api/v1/heaps/build", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({task_group: g, project: p})})
-    .then(d => flash(`rebuild ${d.status}: ${d.session_name}`))
+    body: JSON.stringify({task_group: g, project: p, session_name: s})})
+    .then(d => flash(`rebuild ${d.state}: ${d.session_name}`, d.state === "failed"))
     .catch(e => flash(e.message, true))
     .finally(loadAll);
 };
-const delHeap = (g, p) => {
+const delHeap = (g, p, s) => {
   if (!confirm(`Delete heap ${g}:${p}?\n(manifest + scratch ROOT removed; heap image GC'd if unreferenced; live sessions unaffected)`)) return;
-  api(`/api/v1/heaps/${enc(g)}/${p}`, {method: "DELETE"})
+  api(`/api/v1/heaps/${enc(g)}/${p}?session_name=${enc(s)}`, {method: "DELETE"})
     .then(() => flash("heap deleted")).catch(e => flash(e.message, true)).finally(loadAll);
 };
 const delGroup = g => {
