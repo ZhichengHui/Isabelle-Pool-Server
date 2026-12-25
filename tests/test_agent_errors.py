@@ -35,7 +35,7 @@ class _Heaps:
         self.entries = entries or (("other", "H", "/w/p"),)
 
     def list(self, group=None):
-        return [{"task_group": g, "session_name": n, "root_dir": d, "built_at": i + 1.0}
+        return [{"task_group": g, "session_name": n, "root_dir": d, "project": d, "built_at": i + 1.0}
                 for i, (g, n, d) in enumerate(self.entries) if group in (None, g)]
 
 
@@ -43,6 +43,9 @@ def test_prover_message_keeps_the_error_lines_without_the_stack_trace():
     assert prover_message(RuntimeError(PY4J)) == (
         "Session start failed for session='H': *** Undefined session(s): \"H\"\n"
         '*** The error(s) above occurred in session "H" (line 3 of "/w/p/ROOT")')
+    # an Isabelle error (ERROR): Py4J puts its text on a line of its own after ": "
+    assert prover_message(RuntimeError("An error occurred while calling z:a.b.\n: \n*** No such file: \"/w/T.thy\"\n"
+                                       "\tat isabelle.Exn$ERROR$.apply(exn.scala:27)\n")) == '*** No such file: "/w/T.thy"'
     assert prover_message(ValueError()) == "ValueError"
 
 
@@ -96,6 +99,13 @@ def test_loading_a_framework_from_source_is_announced_with_the_heap_to_use(heaps
     assert "The heap Lib contains them but cannot be used" in _note(["Lib.A"])
     foreign = _note(["Lib.A"], pool=_Heaps(("other", "Lib", "/w/p")))
     assert "task_group='other', heap_session='Lib'" in foreign
+    part = _note(["Lib.A", "New.C"], pool=_Heaps(("other", "Lib", "/w/p")))
+    assert "Lib (task group other, built from /w/p) contains the most (not: New.C)" in part
+    # opened on a heap of the group that lacks what another heap of the group has
+    heaps.clear()
+    sel = {"field": "HOL", "from_source": ["Lib.A"], "stale": [], "field_stale": False}
+    own = heap_advice.source_note(sel, (), _Heaps(("other", "Lib", "/x"), ("g", "Lib", "/w/p")), "g")
+    assert "task_group='g', heap_session='Lib'" in own
 
 
 def test_the_heap_a_file_is_opened_on_is_checked_for_missing_imports(heaps):  # noqa: F811

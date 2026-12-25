@@ -60,7 +60,7 @@ def prover_message(exc: BaseException) -> str:
     lines and file positions, without the Java class and the stack trace; at least the type."""
     lines = [_JAVA_CLASS_RE.sub("", ln) for ln in str(exc).splitlines()
              if not _JAVA_NOISE_RE.match(ln)]
-    text = "\n".join(ln.rstrip() for ln in lines if ln.strip()).strip()
+    text = "\n".join(ln.rstrip() for ln in lines if ln.strip()).lstrip(": \n")
     return text or type(exc).__name__
 
 

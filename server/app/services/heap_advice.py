@@ -79,14 +79,16 @@ def source_note(sel: Dict[str, Any], dirs: Sequence[str], heap_pool: Any, task_g
             f"{listed}. They and everything they import are loaded from source, which can take "
             "minutes to hours for a framework. ")
     imgs = image_select.images()
-    foreign = foreign_groups(heap_pool, task_group)
+    in_pool = {e["session_name"]: e for e in sorted(  # the group's own entry wins, then the newest
+        (e for e in _entries(heap_pool) if e.get("built_at")),
+        key=lambda e: (e["task_group"] == task_group, e["built_at"]))}
     wanted = set(names)
     holders = {n: wanted & image_select.theories(n, imgs) for n in imgs}
     full = [n for n in holders if holders[n] == wanted]
-    usable = [n for n in full if n in foreign]
-    if usable:
-        return text + "Close the file and use the heap that has them: " + _open_with(
-            usable[0], foreign[usable[0]]) + "."
+    for n in full:  # `stale` also holds heaps of other groups: Isabelle does not know their directory
+        if n in in_pool and (n not in sel["stale"] or in_pool[n]["task_group"] != task_group):
+            return (text + "Close the file and use the heap that has them: "
+                    + _open_with(n, in_pool[n]["task_group"]) + ".")
     if full:
         size = {n: len(image_select.theories(n, imgs)) for n in full}
         best = min(full, key=lambda n: size[n])
@@ -101,6 +103,12 @@ def source_note(sel: Dict[str, Any], dirs: Sequence[str], heap_pool: Any, task_g
         return text + ("No built heap contains them: build one with them (isabelle_build_heap) and open "
                        "the file with heap_session.")
     rest = ", ".join(sorted(wanted - holders[best])[:_SHOWN])
+    if best in in_pool:
+        e = in_pool[best]
+        return text + (f"No single heap contains all of them; {best} (task group {e['task_group']}, built from "
+                       f"{e['project']}) contains the most (not: {rest}). Build one heap with all of them: "
+                       "one ROOT that lists these theories and the others (isabelle_build_heap), then open "
+                       "the file with heap_session.")
     return text + (f"No single heap contains all of them; {best} contains the most (not: {rest}). Build a heap "
                    f"on it that adds the others (`session NAME = {best} +` in its ROOT, isabelle_build_heap) "
                    "and open the file with heap_session=NAME.")
