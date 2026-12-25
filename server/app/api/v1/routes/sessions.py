@@ -11,6 +11,7 @@ from server.app.core import metrics
 from server.app.core.config import Heap, Server
 from server.app.core.logging import get_logger, logging_context
 
+from server.app.services.heap_sources import heap_theories
 from server.app.dependencies import get_session_manager
 from ..deps import (
     HeapPoolDep,
@@ -45,10 +46,7 @@ def _resolve_heap_for_session(heap_pool, task_group: str, heap_session: Optional
     dirs=[root_dir]. HeapPoolError subclasses carry their HTTP status (mapped in
     main.py)."""
     entry = heap_pool.resolve_for_session(task_group, heap_session, project)
-    theories = [
-        f"{entry['session_name']}.{Path(f['path']).stem}"
-        for f in entry.get("theory_files", [])
-    ]
+    theories = [t["theory"] for t in heap_theories(entry["session_name"]) or []]
     dependency_extra = f"{task_group}:{entry['fingerprint']}"
     return theories, entry["session_name"], [entry["root_dir"]], dependency_extra
 
@@ -61,12 +59,14 @@ def _session_inputs(request, heap_pool):
     session_dirs = None
     dependency_extra = None
     if request.heap_session or request.project:
-        heap_theories, field, session_dirs, dependency_extra = _resolve_heap_for_session(
+        of_heap, field, session_dirs, dependency_extra = _resolve_heap_for_session(
             heap_pool, task_group, request.heap_session, request.project
         )
         # exactly the file's own imports, as in a build: a fact of a heap theory that the file does
-        # not import must be undefined here too. Without imports: all theories of the heap.
-        theories = theories or heap_theories
+        # not import must be undefined here too. Without imports: all theories of the heap, except
+        # when the client says "none" (`theories: []`): the file's own header brings them then.
+        if theories is None and "theories" not in getattr(request, "model_fields_set", ()):
+            theories = of_heap
     extra_dirs = getattr(request, "session_dirs", None)
     if extra_dirs:
         for d in extra_dirs:

@@ -80,6 +80,11 @@ def _db_theories(image: Path) -> Tuple[Set[str], List[str]]:
     return names, inputs
 
 
+def own_theories(image: Path) -> Set[str]:
+    """Theories built into `image` itself, without those of the images it was built on."""
+    return _db_theories(image)[0]
+
+
 def theories(name: str, imgs: Dict[str, Path]) -> Set[str]:
     """Theories available on image `name`: its own and those of the images it was built on."""
     image = imgs[name]
