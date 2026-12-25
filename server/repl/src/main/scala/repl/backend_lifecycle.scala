@@ -73,7 +73,7 @@ trait Backend_Lifecycle { this: ReplBackend =>
   def exit(): Unit =
     group_tag match {
       case Some(tag) =>
-        // shared prover: give back this backend's nodes; the group's last backend stops it
+        // shared prover: give back this backend's nodes; its last user stops it
         try release_shared_nodes()
         finally ReplBackendGateway.release_member(tag)
       case None => session_manager_instance.shutdown()

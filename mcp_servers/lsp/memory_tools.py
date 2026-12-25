@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from ..common import advise
 from ..common import dump_json as _j
-from ..common import others_summary
+from ..common import held_by, others_summary
 from .config import Config
 from .server import TOOLS, pool, tool
 
@@ -41,7 +41,7 @@ async def isabelle_list_sessions() -> str:
 async def isabelle_memory_status() -> str:
     """Prover-server memory: state (ok / warning / critical), used vs limit,
     what this MCP holds, what others hold (sessions, task groups, builds,
-    external pressure), and advice when memory is tight. Call it after a
+    external pressure), what kind of process holds it, and advice when memory is tight. Call it after a
     memory_pressure error or a MEMORY REMINDER; if the advice says the memory
     is held by others, stop and tell the user."""
     c = await pool.client()
@@ -59,6 +59,7 @@ async def isabelle_memory_status() -> str:
             },
             "your_sessions": [e.to_agent() for e in owned],
             "others": others_summary(facts, {e.session_id for e in owned}),
+            "held_by": held_by(facts),
             "advice": (
                 advise(facts, owned, tools=TOOLS, idle_s=Config.ADVICE_IDLE_S)
                 if state in ("warning", "critical")

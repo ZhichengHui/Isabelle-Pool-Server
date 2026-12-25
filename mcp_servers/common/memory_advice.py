@@ -90,6 +90,28 @@ def others_summary(facts: Dict[str, Any], owned_ids: set[str]) -> Dict[str, Any]
     }
 
 
+def held_by(facts: Dict[str, Any]) -> Dict[str, Any]:
+    """What holds the memory, by kind of process, in the words of the agent; {} when the
+    server did not say. Provers without a session appear only when there are any."""
+    h = facts.get("holders")
+    if not isinstance(h, dict):
+        return {}
+    out: Dict[str, Any] = {
+        "provers of open sessions": h.get("session_provers_mb"),
+        "heap builds and other builds of the prover server": h.get("server_builds_mb"),
+        "the prover server itself": h.get("server_mb"),
+        "outside the prover server (for example your own isabelle build or programs, "
+        "and files in memory)": h.get("outside_server_mb"),
+    }
+    without = h.get("provers_without_session_mb") or []
+    if without:
+        waiting = h.get("sessions_without_known_prover") or 0
+        key = "provers not assigned to an open session" + (
+            f" ({waiting} open session(s) not measured yet)" if waiting else "")
+        out[key] = without
+    return {f"{k}, MB": v for k, v in out.items()}
+
+
 def _releasable(owned: List[Entry], idle_s: float, now: Optional[float]) -> List[Entry]:
     """Sessions the agent can give up without losing work: scratch sessions
     always, bindings/batch items idle for ``idle_s``. NEVER the stepwise
@@ -214,6 +236,7 @@ def translate_http_error(  # pylint: disable=too-many-arguments
             },
             "your_sessions": [e.to_agent(now) for e in owned],
             "others": others_summary(facts, {e.session_id for e in owned}),
+            "held_by": held_by(facts),
             "advice": advise(
                 facts, owned, tools=tools, failures=failures, idle_s=idle_s, now=now
             ),

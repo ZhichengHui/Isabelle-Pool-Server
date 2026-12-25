@@ -537,7 +537,10 @@ def test_registry_tracks_bindings_and_scratch(tmp_path):
     assert all("lease" not in k for e in pool.registry.all() for k in e.to_agent())
 
 
-def test_retire_idle_scratch_and_release_idle_bindings(tmp_path):
+@pytest.mark.parametrize("shared", [False, True])
+def test_retire_idle_scratch_and_release_idle_bindings(tmp_path, monkeypatch, shared):
+    from mcp_servers.lsp.config import Config
+    monkeypatch.setattr(Config, "SHARED_PROVER", shared)
     f = tmp_path / "Idle.thy"
     f.write_text("theory Idle imports Main begin end")
     pool = _pool_with_fake()
@@ -555,8 +558,10 @@ def test_retire_idle_scratch_and_release_idle_bindings(tmp_path):
         return dropped, released, s[0], b.session_id
 
     dropped, released, scratch_sid, bind_sid = asyncio.run(run())
-    assert dropped == 1 and pool._client.closed == [scratch_sid]
-    assert released == [canonical_path(str(f))] and pool._client.released == [bind_sid]
+    assert dropped == 1 and released == [canonical_path(str(f))]
+    # a warm session would keep the prover its image shares: closed, not released
+    assert pool._client.closed == [scratch_sid] + ([bind_sid] if shared else [])
+    assert pool._client.released == ([] if shared else [bind_sid])
     assert pool.registry.all() == []
 
 

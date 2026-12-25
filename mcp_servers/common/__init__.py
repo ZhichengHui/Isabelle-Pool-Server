@@ -7,6 +7,7 @@ from .guard import make_guard
 from .memory_advice import (
     ToolNames,
     advise,
+    held_by,
     others_summary,
     parse_http_error,
     reminder,
@@ -33,6 +34,7 @@ __all__ = [
     "make_guard",
     "ToolNames",
     "advise",
+    "held_by",
     "others_summary",
     "parse_http_error",
     "reminder",

@@ -2,7 +2,7 @@
 routing of the backend factory call, the dependency key, the RSS totals, the close-time
 kill of a prover that other sessions still use, and the MCP's scratch theory names.
 The JVM side (repl_backend_gateway.scala "Groups", Session_Manager shared mode) is tested
-live: claude-work/2026-12-17-impl-shared-prover/."""
+live: tests/test_shared_prover_live.py, claude-work/2026-12-17-impl-shared-prover/."""
 
 from __future__ import annotations
 
@@ -187,6 +187,21 @@ def test_close_spares_the_group_prover_when_peers_pid_unknown(prover):
     a.close()
     assert prover.running() == prover.tree
     b.close()
+
+
+def test_close_spares_the_group_prover_of_a_creation_in_flight(prover):
+    group, tag = f"run-{uuid.uuid4().hex[:6]}", str(uuid.uuid4())
+    a = _memory_session(group)
+    _on(a, prover)
+    sm = _manager(_RecordingGateway())
+    sm.begin_backend_create(tag, group)  # the JVM may have given it a's prover already
+    a.close()
+    assert prover.running() == prover.tree
+    sm.end_backend_create(tag)
+    b = _memory_session(group)
+    _on(b, prover)
+    b.close()  # nobody is left
+    assert prover.wait_gone() == []
 
 
 def test_close_without_shared_group_ignores_the_task_group(prover):

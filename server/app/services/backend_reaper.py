@@ -30,6 +30,7 @@ from typing import Any, List, Optional, Set
 from server.app.core.logging import get_logger
 from server.app.services import heap_changes
 from server.app.services.session_manager_helpers import shared_group
+from server.app.services.session_memory import creation_over, creation_started
 
 logger = get_logger(__name__)
 
@@ -45,12 +46,15 @@ class BackendReaperMixin:
 
     _creating_tags: Set[str]  # initialized by SessionManager.__init__
 
-    def begin_backend_create(self, tag: str) -> None:
+    def begin_backend_create(self, tag: str, group: Optional[str] = None) -> None:
+        """``group``: the task group whose provers the backend will share, or None."""
+        creation_started(tag, group)
         with self._lock:
             self._creating_tags.add(tag)
 
     def end_backend_create(self, tag: str) -> None:
         """The creation of ``tag`` is over (registered in ``_lru`` or failed)."""
+        creation_over(tag)
         with self._lock:
             self._creating_tags.discard(tag)
 

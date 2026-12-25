@@ -383,13 +383,13 @@ class LspPool(GymClientMixin):
         """Release (warm, not destroy) every open file whose session has not
         been used for ``max_idle_s`` seconds: an unleased session is one the
         server may reclaim under pressure (owner decision D3 — the MCP lets
-        go, the server never takes). Opt-in: the next sync costs a reload."""
+        go, the server never takes). Opt-in: the next sync costs a reload. With
+        SHARED_PROVER it is closed: a warm session would keep its image's prover."""
         now = time.time()
         idle = self.registry.idle(min_idle_s=max_idle_s, now=now, kinds=(KIND_BINDING,))
-        paths = [e.owner for e in idle if isinstance(e.owner, str)]
         released = []
-        for path in paths:
-            if await self.close_binding(path, destroy=False):
+        for path in [e.owner for e in idle if isinstance(e.owner, str)]:
+            if await self.close_binding(path, destroy=Config.SHARED_PROVER):
                 released.append(path)
         return released
 
