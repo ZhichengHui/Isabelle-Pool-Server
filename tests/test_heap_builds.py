@@ -318,3 +318,28 @@ def test_missing_heaps_are_explained(built):
     with pytest.raises(HeapNotFound) as nf:
         pool.resolve_for_session("g", "Nope")
     assert str(nf.value).startswith("no heap for group") and f"H (directory {proj})" in str(nf.value)
+
+
+# ------------------------------------------------------------------ the command line client
+
+def test_the_cli_waits_until_the_build_has_ended():
+    from pool_cli import cli
+    answers = [{"state": "queued", "session_name": "H"},
+               {"state": "building", "session_name": "H", "theory": "H.B", "elapsed_s": 50.2},
+               {"state": "failed", "session_name": "H", "error": "*** bad"}]
+    calls, shown = [], []
+
+    class _Client:
+        async def heap_build(self, group, project, session_name=None, replace=False):
+            calls.append((session_name, replace))
+            return answers[len(calls) - 1]
+
+    class _Out:
+        def progress(self, text, force=False):
+            shown.append(text)
+
+    args = cli.parser().parse_args(["build-heap", "g", "/p", "--replace"])
+    result = asyncio.run(cli.cmd_build_heap(_Client(), None, _Out(), args))
+    assert result["error"] == "*** bad"  # the exit code of a result with an error is 1
+    assert calls == [(None, True), ("H", False), ("H", False)]
+    assert shown == ["heap g//p: queued, 0s", "heap g//p: building, 50s, theory H.B"]
