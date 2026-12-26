@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -353,17 +354,22 @@ def test_the_cli_waits_until_the_build_has_ended():
     assert shown == ["heap g//p: queued, 0s", "heap g//p: building, 50s, theory H.B"]
 
 
-def test_a_heap_is_stored_without_the_sharing_pass(tmp_path, monkeypatch):
+def test_a_small_heap_is_stored_without_the_sharing_pass(tmp_path, monkeypatch):
     """`isabelle build -b` walks through the library heaps before it writes a heap (100-120 s for
-    one lemma): Poly/ML gets Isabelle's command line without that step, and otherwise unchanged."""
+    one lemma): Poly/ML gets Isabelle's command line with that step only under a condition on the
+    size, and otherwise unchanged. tests/live/heap_sharing.py runs it with Isabelle."""
     commands = fake_isabelle(monkeypatch, tmp_path)
     asyncio.run(_pool(tmp_path).build("g", str(_project(tmp_path))))
     options = [b for a, b in zip(commands[0], commands[0][1:]) if a == "-o"]
     policy = next((o.split("=", 1)[1] for o in options if o.startswith("process_policy=")), "")
     # Isabelle puts the prefix in front of the command line of `poly` and gives it to bash
+    before = "Command_Line.tool (fn () => (Isabelle_Process.init_build (); "
+    after = "; ML_Heap.save_child \"/a b/it's $H\"))"
     evals = ["(PolyML.SaveState.loadHierarchy [\"/a b/HOL\"]; PolyML.print_depth 0)",
-             "Command_Line.tool (fn () => (Isabelle_Process.init_build (); "
-             "ML_Heap.share_common_data (); ML_Heap.save_child \"/a b/it's $H\"))"]
-    out = subprocess.run(["bash", "-c", policy + " printf '%s\\n' " + shlex.join(evals)],
-                         capture_output=True, text=True, check=True).stdout.splitlines()
-    assert out == [evals[0], evals[1].replace("ML_Heap.share_common_data ()", "()")]
+             before + "ML_Heap.share_common_data ()" + after]
+    out = subprocess.run(["bash", "-c", policy + " printf '%s\\0' " + shlex.join(evals)],
+                         capture_output=True, text=True, check=True).stdout.split("\0")
+    assert out[0] == evals[0]
+    assert out[1].startswith(before) and out[1].endswith(after)
+    step = out[1][len(before):-len(after)]
+    assert re.search(r"if live > \d+ then ML_Heap.share_common_data \(\) else \(\)", step), step
