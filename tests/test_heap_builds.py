@@ -85,6 +85,12 @@ def test_a_long_build_is_answered_at_once_and_joined(tmp_path, monkeypatch, http
     assert states[-1] == "built" and len(states) > 2 and len(commands) == 1  # one build in all
 
 
+def test_a_build_without_a_theory_yet_does_not_name_one(tmp_path, monkeypatch, http):
+    fake_isabelle(monkeypatch, tmp_path, delay=0.4, out=b"")
+    first = _build(http, _project(tmp_path)).json()
+    assert first["state"] == "building" and first["theory"] is None and "works on" not in first["message"]
+
+
 def test_a_result_nobody_saw_is_handed_out_until_the_sources_change(tmp_path, monkeypatch, http):
     commands = fake_isabelle(monkeypatch, tmp_path, returncode=1, delay=0.4, out=b"*** bad\n")
     proj = _project(tmp_path)

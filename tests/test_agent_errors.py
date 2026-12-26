@@ -84,12 +84,14 @@ def test_a_heap_of_the_group_is_checked_with_its_directory(heaps, monkeypatch): 
     assert sel["field"] == "Lib" and asked == [("Lib", ("/w/lib",))]
 
 
-def test_the_directory_of_a_heap_stays_known_while_it_is_built_again():
-    class Rebuilding(_Heaps):
-        def list(self, group=None):
-            return [{**e, "built_at": None} for e in super().list(group)]
+class _Building(_Heaps):
+    def list(self, group=None):
+        return [{**e, "built_at": None} for e in super().list(group)]
 
-    assert heap_advice.own_heap_dirs(Rebuilding(("g", "H", "/w/p")), "g") == {"H": "/w/p"}
+
+def test_a_heap_is_known_while_it_is_built():
+    assert heap_advice.own_heap_dirs(_Building(("g", "H", "/w/p")), "g") == {"H": "/w/p"}
+    assert "task_group='other', heap_session='H'" in heap_advice.undefined_session_hint(PY4J, _Building(), "mine")
 
 
 def _note(imports, field="HOL", pool=None, dirs=(), heaps_known=None):

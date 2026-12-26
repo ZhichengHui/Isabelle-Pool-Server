@@ -270,7 +270,8 @@ class HeapBuilds:
         out["theory"] = heap_build_log.theory(log)
         if build.started_at:
             command = heap_build_log.running(log)
-            text = (f"Building for {out['elapsed_s']} s; it works on theory {out['theory']}"
+            theory = f"; it works on theory {out['theory']}" if out["theory"] else ""
+            text = (f"Building for {out['elapsed_s']} s{theory}"
                     + (f", {command}. " if command else ". ") +
                     f"The server stops a build after {Heap.BUILD_TIMEOUT_S:.0f} s.")
         else:

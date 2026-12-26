@@ -28,10 +28,11 @@ def _entries(heap_pool: Any, task_group: Optional[str] = None) -> List[Dict[str,
 
 
 def foreign_groups(heap_pool: Any, task_group: str) -> Dict[str, str]:
-    """Heap name -> the other group that has it, for heaps the group itself does not have."""
+    """Heap name -> the other group that has it, for heaps the group itself does not have. Also one
+    that is being built or failed: the open with that group says so, and what to do."""
     own = {e["session_name"] for e in _entries(heap_pool, task_group)}
     return {e["session_name"]: e["task_group"] for e in _entries(heap_pool)
-            if e["task_group"] != task_group and e["session_name"] not in own and e.get("built_at")}
+            if e["task_group"] != task_group and e["session_name"] not in own}
 
 
 def _open_with(name: str, group: str) -> str:
