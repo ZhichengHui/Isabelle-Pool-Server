@@ -102,7 +102,7 @@ async def create_session(
             theories=theories, field=field, task_group=task_group,
             session_dirs=session_dirs, dependency_extra=dependency_extra,
         )
-        session.label = request.label
+        session.label, session.session_dirs = request.label, list(session_dirs or [])
 
         logger.info("session created session_id=%s lease_id=%s label=%s task_group=%s", session.session_id, lease_id, request.label, task_group)
         return SessionResponse(
@@ -167,7 +167,7 @@ async def acquire_session(
         )
         # Label follows the CURRENT holder: applied on every acquire, fresh or
         # reused, so the admin console never shows a stale creator's label.
-        session.label = request.label
+        session.label, session.session_dirs = request.label, list(session_dirs or [])
 
         logger.info(
             "acquire_session result session_id=%s reused=%s lease_id=%s",

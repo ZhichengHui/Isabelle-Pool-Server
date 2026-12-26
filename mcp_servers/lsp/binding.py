@@ -39,5 +39,6 @@ class FileBinding:
     import_state: Tuple[Any, ...] = ()
     import_digest: str = ""
     heap_outdated: Optional[Dict[str, Any]] = None  # heap_state.py
+    moved: Optional[str] = None  # heap_state.follow: for the next answer of isabelle_open
     context: Tuple[Any, ...] = ()  # multi_file.py: the session's image and directories
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)

@@ -1,4 +1,4 @@
-"""The heap images on disk: listing, admin deletion, and removal with the last record of a name."""
+"""The heap images on disk: listing, admin and admin deletion."""
 from __future__ import annotations
 
 import shutil
@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from server.app.core.config import Heap
 from server.app.core.input_guards import assert_within, validate_safe_name
 from server.app.core.logging import get_logger
 
@@ -165,29 +164,3 @@ class HeapImages:
                         }
                     )
         return found
-
-    def _gc_heap_image(self, session_name: str) -> None:
-        """Remove the on-disk heap image + build logs for session_name, but only
-        when no remaining pool entry references it (two groups can share a
-        session name). Distribution/session heaps (HOL etc.) are never matched
-        because they are never pool entries."""
-        if not Heap.GC_IMAGES:
-            return
-        if any(e.get("session_name") == session_name for e in self._entries.values()):
-            logger.info("heap image %s still referenced by another entry — kept", session_name)
-            return
-        home = self._isabelle_home_user()
-        if home is None:
-            return
-        heaps = home / "heaps"
-        for img in heaps.glob(f"*/{session_name}"):
-            # Poly/ML heap images are single FILES at heaps/<platform>/<session>
-            # (older layouts may use a directory — handle both).
-            if img.is_dir():
-                shutil.rmtree(img, ignore_errors=True)
-                logger.info("GC'd heap image dir %s", img)
-            elif img.is_file():
-                img.unlink(missing_ok=True)
-                logger.info("GC'd heap image %s", img)
-        for logf in heaps.glob(f"*/log/{session_name}.*"):
-            logf.unlink(missing_ok=True)

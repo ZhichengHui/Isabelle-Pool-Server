@@ -98,4 +98,5 @@ def heap_entry_response(entry) -> HeapEntryResponse:
         built_at=entry.get("built_at"),
         built_by=entry.get("built_by"),
         build_log_tail=entry.get("build_log_tail", ""),
+        size_mb=entry.get("size_mb") or 0.0,
     )

@@ -3,8 +3,9 @@
 Task groups are namespace isolation / accident-proofing, NOT a security
 boundary. Hardening (2026-09-22): task_group / session / platform path
 segments are validated (422), `project` must live under
-ISABELLE_HEAP_POOL_ALLOWED_ROOTS (422), and the DESTRUCTIVE endpoints (delete
-heap, delete image, delete group) require X-Admin-Token; build stays open.
+ISABELLE_HEAP_POOL_ALLOWED_ROOTS (422), and the DESTRUCTIVE admin endpoints (delete
+heap, delete image, delete group) require X-Admin-Token; build stays open, and so does
+POST /heaps/delete, with which a group deletes a heap of its own that nothing uses.
 Project paths contain slashes, so manifest/delete use a `:path` converter:
 GET /api/v1/heaps/alpha//tmp/hp1 (note the doubled slash).
 
@@ -19,6 +20,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from server.app.core.config import Heap
 from server.app.core.logging import get_logger, logging_context
 from server.app.dependencies import get_heap_pool, get_session_manager
+from server.app.services.heap_files import disk
 from server.app.services.heap_pool import HeapNotFound
 from server.app.services.session_manager import SessionManager
 
@@ -31,6 +33,8 @@ from ..schemas.API_models import (
 from ..schemas.heap_models import (
     HeapBuildRequest,
     HeapCancelRequest,
+    HeapDeleteRequest,
+    HeapDeleteResponse,
     HeapEntryResponse,
     HeapListResponse,
     HeapManifestResponse,
@@ -51,7 +55,7 @@ async def build_heap(
     """Build or rebuild a heap; build passing IS the verification gate. The build runs in the
     background: this answers after at most Heap.BUILD_WAIT_S with its `state` (queued | building |
     built | failed). The same request again goes on waiting for that build. 409 when another heap
-    has the session name; 503 (Retry-After) while the memory gate has no room for a build process."""
+    has the session name; 507 when the disk has no room; 503 (Retry-After) while the memory gate has no room for a build process."""
     with logging_context():
         logger.info("heap build requested group=%s project=%s", request.task_group, request.project)
         # Order: schema validation (done) -> join a build that is there -> memory gate (503) ->
@@ -75,13 +79,23 @@ async def cancel_heap_build(request: HeapCancelRequest, heap_pool: HeapPoolDep):
         return heap_entry_response({**view, "message": f"The build was {entry['error']}."})
 
 
+@router.post("/api/v1/heaps/delete", response_model=HeapDeleteResponse)
+async def delete_unused_heap(request: HeapDeleteRequest, heap_pool: HeapPoolDep):
+    """Delete a heap of the task group with its files. 409, naming what uses it, while an open
+    session, another heap or a running build needs it. Only heaps built through the pool."""
+    with logging_context():
+        return await asyncio.to_thread(
+            heap_pool.delete_unused, request.task_group, request.project, request.session_name)
+
+
 @router.get("/api/v1/heaps", response_model=HeapListResponse)
 async def list_heaps(heap_pool: HeapPoolDep, task_group: Optional[str] = Query(None)):
     """Pool listing; omit task_group to list all groups (admin)."""
     with logging_context():
         views = await asyncio.to_thread(
             lambda: [heap_pool.view(e) for e in heap_pool.list(task_group)])
-        return HeapListResponse(heaps=[heap_entry_response(v) for v in views])
+        return HeapListResponse(heaps=[heap_entry_response(v) for v in views],
+                                disk=await asyncio.to_thread(disk))
 
 
 @router.get("/api/v1/heaps/available", response_model=AvailableHeapsResponse)
@@ -114,6 +128,7 @@ async def get_heap_manifest(task_group: str, project: str, heap_pool: HeapPoolDe
             **heap_entry_response(entry).model_dump(),
             root_text=entry.get("root_text", ""),
             theory_files=[HeapTheoryFile(**f) for f in entry.get("theory_files", [])],
+            disk=await asyncio.to_thread(disk),
         )
 
 

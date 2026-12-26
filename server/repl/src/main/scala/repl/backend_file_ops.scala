@@ -146,6 +146,12 @@ trait Backend_File_Ops { this: ReplBackend =>
     }
   }
 
+  /** The files the current file imports from source, when the prover has checked one of them since
+   *  the last call for this prover (Source_Checks); else "". */
+  def source_checks(): String =
+    repl_session.with_current_node((session, node) =>
+      Source_Checks.report(session, node, repl_session.wrapper_name)).getOrElse("")
+
   /** Read-only jEdit-style query: the command containing `line` (1-based) of the
    *  current node, as JSON {found, kind, source, range}. Snapshot-based — no edits,
    *  no ML probes — so it is safe at ANY document position, including past a trailing

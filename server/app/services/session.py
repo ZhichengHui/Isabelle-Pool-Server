@@ -79,6 +79,7 @@ class _Isabelle_Session(FileSyncMixin):
         # Free-form observability label (e.g. the file path a file-synced
         # client is mirroring). Set at creation; no pooling behavior change.
         self.label: Optional[str] = None
+        self.session_dirs: List[str] = []  # the ROOT directories it was started with
         # Task group (heap-pool tenancy, Stage 3): sessions may only use heaps
         # of their own group. Echoed in session info/listings.
         self.task_group: Optional[str] = task_group

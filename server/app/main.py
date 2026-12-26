@@ -60,6 +60,7 @@ async def lifespan(app: FastAPI):
         app.state.session_manager = sm
         # Heap pool (Stage 3): registry rebuilt from persisted manifests.
         app.state.heap_pool = HeapPool()
+        app.state.heap_pool.open_sessions = sm.list_sessions  # what uses a heap
         sm.heap_pool = app.state.heap_pool  # builds-in-flight facts for memory 503s
         # Expose pool/memory/gateway gauges on /metrics (reads sm.get_lru_info()).
         metrics.register_pool_collector(sm.get_lru_info)

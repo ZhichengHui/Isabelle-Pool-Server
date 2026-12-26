@@ -53,11 +53,16 @@ async def isabelle_open(
     task_group: heap-pool group (default 'default'). heap_session: name of a
     READY heap (build one first with isabelle_build_heap) whose theories the
     file imports qualified (e.g. `imports "MySession.Bar"`). The file is synced
-    immediately; the response carries the initial report summary.
+    immediately; the response carries the initial report summary. On a file that
+    is open already, another task_group or heap_session moves it to a new session
+    there (`moved` says so); without them it stays on the heap it has (to leave
+    the heap: isabelle_close, then open it without heap_session).
     """
     binding, reloaded = await _bound_synced(file_path, task_group, heap_session, label)
     rep = binding.last_report or {}
+    moved, binding.moved = binding.moved, None
     return _attach_still_running(_j({
+        **({"moved": moved} if moved else {}),
         "opened": binding.file_path,
         "task_group": binding.task_group,
         "heap_session": binding.heap_session,
@@ -471,7 +476,9 @@ async def isabelle_build_heap(
     `time_limit_s`. isabelle_cancel_build stops it. Then open files with
     isabelle_open(file_path, task_group=..., heap_session=<name>).
     A session name can belong to one heap only: replace=True takes it from an
-    older heap of the same task group (built from another directory)."""
+    older heap of the same task group (built from another directory).
+    A build without room on the disk is refused, or fails, with the heaps that
+    could be deleted (isabelle_delete_heap)."""
     c = await pool.client()
     return await _heap_call(c.heap_build(task_group, project, session_name=session_name, replace=replace))
 
@@ -488,6 +495,19 @@ async def isabelle_cancel_build(
 
 
 @tool()
+async def isabelle_delete_heap(
+    task_group: str, project: str, session_name: Optional[str] = None,
+) -> str:
+    """Delete a heap that isabelle_build_heap built for this task group, with its
+    files, to free disk space (`freed_mb`, `disk`). Refused while an open file,
+    another heap or a running build uses it: the answer names them with the call
+    that ends each use. isabelle_heap_status lists the heaps with their size.
+    session_name is needed only when the directory has several heaps."""
+    c = await pool.client()
+    return await _heap_call(c.heap_delete(task_group, project, session_name=session_name))
+
+
+@tool()
 async def isabelle_heap_status(
     task_group: Optional[str] = None, project: Optional[str] = None,
     session_name: Optional[str] = None,
@@ -496,6 +516,8 @@ async def isabelle_heap_status(
     has several heaps): `state` (queued | building | built | stale | failed),
     `message`, `changed_files`, the live log tail of a running build, and the
     full manifest (theory files with digests, ROOT text, fingerprint).
+    Each heap has its `size_mb` on disk, and `disk` is the free space of the
+    volume the heaps are on; isabelle_delete_heap frees the space of a heap.
     Otherwise: the pool listing (one group, or all groups) PLUS
     `available_heaps` — every base session image on disk (HOL-Analysis,
     distribution heaps, pool-built), so you can see what sessions can start

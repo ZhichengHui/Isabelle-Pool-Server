@@ -22,7 +22,7 @@ from server.app.services.heap_pool import (
     HeapNotReady,
     HeapPool,
 )
-from tests.heap_fakes import fake_isabelle
+from tests.heap_fakes import PLATFORM, fake_isabelle
 
 
 def _project(tmp_path, name="proj"):
@@ -299,29 +299,18 @@ def test_rebuild_without_session_name_keeps_existing_name(tmp_path, monkeypatch)
     assert entry2["status"] == "ready"
 
 
-def _fake_home(tmp_path, session_names):
-    """Fake ISABELLE_HOME_USER with heap images + logs for the given sessions.
-    Poly/ML heap images are single FILES at heaps/<platform>/<session>."""
-    home = tmp_path / "home_user"
-    for name in session_names:
-        img = home / "heaps" / "polyml-test_platform" / name
-        img.parent.mkdir(parents=True, exist_ok=True)
-        img.write_text("heap")
-        log = home / "heaps" / "polyml-test_platform" / "log"
-        log.mkdir(parents=True, exist_ok=True)
-        (log / f"{name}.db").write_text("log")
-    return home
+def _image_files(tmp_path, name):
+    directory = tmp_path / "fake_heaps" / PLATFORM
+    return [directory / name, directory / "log" / f"{name}.db"]
 
 
-def test_delete_gcs_heap_image(tmp_path, monkeypatch):
+def test_delete_removes_the_image(tmp_path, monkeypatch):
     pool = _pool(tmp_path, monkeypatch)
     proj = _project(tmp_path)
     asyncio.run(pool.build("alpha", str(proj), session_name="Hp1"))
-    home = _fake_home(tmp_path, ["Hp1"])
-    monkeypatch.setattr(pool, "_home_user", home)
+    assert all(f.exists() for f in _image_files(tmp_path, "Hp1"))
     assert pool.delete("alpha", str(proj))
-    assert not (home / "heaps" / "polyml-test_platform" / "Hp1").exists()
-    assert not (home / "heaps" / "polyml-test_platform" / "log" / "Hp1.db").exists()
+    assert not any(f.exists() for f in _image_files(tmp_path, "Hp1"))
 
 
 def test_delete_keeps_image_while_other_entry_references_it(tmp_path, monkeypatch):
@@ -332,11 +321,9 @@ def test_delete_keeps_image_while_other_entry_references_it(tmp_path, monkeypatc
     # a record from before names were unique on the server (P7 d)
     entry = {**pool.get("alpha", str(proj)), "task_group": "beta", "project": str(proj2)}
     pool._entries[("beta", str(proj2), "Hp1")] = entry
-    home = _fake_home(tmp_path, ["Hp1"])
-    monkeypatch.setattr(pool, "_home_user", home)
     pool.delete("alpha", str(proj))
     # beta still references the session name — image must survive
-    assert (home / "heaps" / "polyml-test_platform" / "Hp1").exists()
+    assert _image_files(tmp_path, "Hp1")[0].exists()
     pool.delete("beta", str(proj2))
     # last reference gone — GC'd
-    assert not (home / "heaps" / "polyml-test_platform" / "Hp1").exists()
+    assert not _image_files(tmp_path, "Hp1")[0].exists()

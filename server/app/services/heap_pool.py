@@ -46,11 +46,14 @@ from server.app.core.logging import get_logger
 
 from . import heap_freshness
 from .heap_builds import ACTIVE, FAILED, READY, STALE, Build, HeapBuilds, Key, call, key_of
+from .heap_disk import HeapDisk
 from .heap_errors import (  # noqa: F401  (re-exported)
     HeapBuildFailed,
     HeapBuildInProgress,
     HeapCrossGroup,
+    HeapInUse,
     HeapNameTaken,
+    HeapNoSpace,
     HeapNotFound,
     HeapNotReady,
     HeapPoolError,
@@ -79,7 +82,7 @@ def _default_session_name(project: Path) -> str:
     return base
 
 
-class HeapPool(HeapBuilds, HeapImages):
+class HeapPool(HeapBuilds, HeapImages, HeapDisk):
     """In-memory registry over persisted manifests; see module docstring."""
 
     def __init__(
@@ -146,7 +149,13 @@ class HeapPool(HeapBuilds, HeapImages):
     def _persist(self, entry: Dict[str, Any]) -> None:
         path = self._manifest_path(*key_of(entry))
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+        new = path.with_suffix(".new")  # on a full disk the old record stays whole
+        try:
+            new.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+            new.replace(path)
+        except OSError:
+            logger.exception("heap record %s not written", path)
+            new.unlink(missing_ok=True)
 
     def _load_manifests(self) -> None:
         if not self.state_dir.exists():
@@ -338,7 +347,8 @@ class HeapPool(HeapBuilds, HeapImages):
             return False
         self._refuse_active(entry)
         self._drop(key_of(entry))
-        self._gc_heap_image(entry["session_name"])
+        if Heap.GC_IMAGES:
+            self._delete_files(entry)
         return True
 
     def delete_group(self, task_group: str) -> int:

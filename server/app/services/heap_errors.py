@@ -34,6 +34,16 @@ class HeapNameTaken(HeapPoolError):
     status_code = 409
 
 
+class HeapInUse(HeapPoolError):
+    """An open file, another heap or a running build uses the heap: it is not deleted."""
+    status_code = 409
+
+
+class HeapNoSpace(HeapPoolError):
+    """The volume of the heaps has no room for the build."""
+    status_code = 507
+
+
 class HeapRejected(HeapPoolError):
     """Input refused by policy: unsafe name, project outside the allowed
     roots, path escaping its container, or code-executing Isar in the

@@ -39,7 +39,7 @@ from ..common import (  # noqa: F401  (is_not_found re-exported)
     is_not_found,
 )
 from .binding import FileBinding, attempt_prefix, canonical_path  # noqa: F401  (re-exported)
-from . import check_state, heap_state, idle_release, import_watch, lease_renewal, multi_file, opening, stable_hint
+from . import check_state, heap_state, idle_release, import_watch, lease_renewal, multi_file, opening
 from .config import Config
 from .heap_notes import join_notes
 from .sibling_imports import (  # noqa: F401  (re-exported)
@@ -69,9 +69,6 @@ class LspPool(GymClientMixin):
         self._scratch_counts: Dict[Tuple, int] = {}
         self._scratch_lock = asyncio.Lock()
         self._retire_tasks: set = set()  # deferred closes of busy dropped sessions
-        # stable_hint.py: imported theory file -> its content digest when a new session last
-        # checked it from source
-        self._source_digests: Dict[str, str] = {}
         # What this process holds on the server (bindings + scratch; session and
         # lease kept here, never shown to the agent) — plan §2.C.
         self.registry = SessionRegistry()
@@ -147,10 +144,6 @@ class LspPool(GymClientMixin):
             context=(field, tuple(session_dirs)),
         )
         binding.heap_note = source_note
-        if not resp.get("reused", False):  # a new session: it checked its imports from source
-            binding.heap_note = join_notes(source_note, stable_hint.unchanged_note(
-                stable_hint.checked_from_source(watched, heap_session, session_dirs),
-                self._source_digests))
         lease_renewal.ensure(self)
         idle_release.ensure(self)
         self.registry.register(
@@ -300,6 +293,10 @@ class LspPool(GymClientMixin):
             binding.cached_text = text
             binding.last_report = result.get("report") or {}
             binding.step_time_limit_s = result.get("step_time_limit_s")
+            if result.get("heap_hint"):  # with the next result, after a note not shown yet
+                binding.heap_note = join_notes(
+                    None if binding.heap_note_shown else binding.heap_note, result["heap_hint"])
+                binding.heap_note_shown = False
             return changed if Config.MULTI_FILE else True
 
     def running_commands(self, binding: FileBinding) -> List[Dict[str, Any]]:

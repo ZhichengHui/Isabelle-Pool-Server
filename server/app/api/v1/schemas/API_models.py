@@ -199,6 +199,8 @@ class DocumentLoadResponse(BaseModel):
     execution_time: float
     report: Optional[Dict[str, Any]] = None
     step_time_limit_s: Optional[float] = None  # ISABELLE_STEP_TIME_LIMIT_S; None: no limit
+    # imported files were checked from source again without a change: what to call (heap_hint.py)
+    heap_hint: Optional[str] = None
 
 
 class CommandResponse(BaseModel):

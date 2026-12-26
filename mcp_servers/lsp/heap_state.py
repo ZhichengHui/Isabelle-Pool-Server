@@ -36,6 +36,37 @@ async def new_session(pool, binding) -> None:
         pool._bindings[binding.file_path] = binding
 
 
+def _settings(binding) -> str:
+    return f"task_group={binding.task_group!r}, heap_session={binding.heap_session!r}"
+
+
+async def follow(pool, binding, task_group: Optional[str], heap_session: Optional[str]) -> Optional[str]:
+    """isabelle_open on an open file: when it names another heap or task group than the file runs on,
+    move the file to a new session there and say so. The old session is closed only when the new one
+    exists; other files keep their sessions, also on the same prover."""
+    async with binding.lock:
+        group = task_group or binding.task_group
+        if group == binding.task_group and heap_session in (None, binding.heap_session):
+            return None
+        before = _settings(binding)
+        try:
+            fresh = await pool._create_binding(
+                binding.file_path, group, heap_session, None, release_old=False)
+        except Exception:
+            binding.heap_note, binding.heap_note_shown = (
+                f"The last isabelle_open with another heap failed; the file is still open with {before}.", False)
+            raise
+        await pool._safe_destroy(binding)
+        for name in ("session_id", "lease_id", "task_group", "heap_session", "context", "import_files",
+                     "import_state", "import_digest", "heap_note"):
+            setattr(binding, name, getattr(fresh, name))
+        binding.cached_text = binding.last_report = binding.heap_outdated = None
+        binding.heap_note_shown = False
+        async with pool._bindings_lock:
+            pool._bindings[binding.file_path] = binding
+        return f"The file was open with {before}; it now runs on a new session with {_settings(binding)}."
+
+
 async def refresh(pool, binding) -> None:
     """Before a check: note the heap's changed files; move to the rebuilt heap when there is one."""
     state = await _changes(pool, binding.session_id, binding.lease_id)

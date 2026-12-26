@@ -251,6 +251,8 @@ async def _bound_synced(file_path: str, *how: Any, brief: bool = False):
 
     async def work():
         binding = await pool.get_binding(file_path, *how)
+        if how:  # isabelle_open: a file that is open already moves to the heap it names
+            binding.moved = await heap_state.follow(pool, binding, *how[:2]) or binding.moved
         return binding, await (pool.sync(binding, brief=True) if brief else pool.sync(binding))
 
     return await opening.bounded(pool, canonical_path(file_path), work)

@@ -39,6 +39,27 @@ class HeapCancelRequest(BaseModel):
         default=None, description="Needed when several builds of the directory are running.")
 
 
+class HeapDeleteRequest(BaseModel):
+    task_group: str
+    project: str
+    session_name: Optional[str] = Field(
+        default=None, description="Needed when the directory has several heaps.")
+
+
+class DiskSpace(BaseModel):
+    """The volume that the heaps are on."""
+    free_mb: float
+    total_mb: float
+
+
+class HeapDeleteResponse(BaseModel):
+    deleted: str
+    task_group: str
+    project: str
+    freed_mb: float
+    disk: Optional[DiskSpace] = None
+
+
 class HeapTheoryFile(BaseModel):
     path: str
     theory: Optional[str] = None
@@ -68,13 +89,16 @@ class HeapEntryResponse(BaseModel):
     built_at: Optional[float] = None
     built_by: Optional[str] = None
     build_log_tail: str = ""
+    size_mb: float = Field(default=0.0, description="On disk: image, build database and logs.")
 
 
 class HeapListResponse(BaseModel):
     heaps: List[HeapEntryResponse]
+    disk: Optional[DiskSpace] = None
 
 
 class HeapManifestResponse(HeapEntryResponse):
     """The full inspection record: what the heap was built from."""
     root_text: str
     theory_files: List[HeapTheoryFile]
+    disk: Optional[DiskSpace] = None

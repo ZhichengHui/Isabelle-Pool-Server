@@ -39,6 +39,16 @@ class HeapsMixin(ClientBase):
         response.raise_for_status()
         return response.json()
 
+    async def heap_delete(
+        self, task_group: str, project: str, session_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete a heap of the group that nothing uses (409 names what uses it)."""
+        response = await self._request(
+            "POST", f"{HEAPS_URL}/delete",
+            json_body={"task_group": task_group, "project": project, "session_name": session_name})
+        response.raise_for_status()
+        return response.json()
+
     async def list_heaps(self, task_group: str | None = None) -> dict[str, Any]:
         url = f"{HEAPS_URL}?task_group={task_group}" if task_group else HEAPS_URL
         return await self._get_json(url)

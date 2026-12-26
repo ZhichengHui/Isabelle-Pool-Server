@@ -1,6 +1,7 @@
 """Execution: small-step commands, verify_chunk, whole-document load, theory
 entry, the lease-free big-step build, and the stateless header parser."""
 import asyncio
+import os
 import time
 from typing import Optional
 
@@ -12,6 +13,7 @@ from server.app.core.input_guards import validate_import_name
 from server.app.core.logging import get_logger, logging_context
 from server.app.services.import_coverage import as_header_failed, uncovered_imports
 from server.app.services.memory_guard import annotate_report, memory_kind_since, step_limit_s
+from server.app.services.source_checks import after_check
 from server.app.services.theory_parsing import parse_theory_header, suggested_field
 
 from ..deps import LeasedSession, SessionManagerDep
@@ -185,6 +187,11 @@ async def load_document(
     # in the report with the reason
     cancelled_kind = annotate_report(
         session, (session.last_chunk_report or {}).get("report"), started)
+    hint = None
+    if request.report and request.master_dir and override is None:
+        path = os.path.join(request.master_dir, f"{session.entered_thy}.thy")
+        hint = await asyncio.to_thread(
+            after_check, session, getattr(session_manager, "heap_pool", None), path)
     return DocumentLoadResponse(
         success=success,
         theory=session.entered_thy,
@@ -196,6 +203,7 @@ async def load_document(
             (session.last_chunk_report or {}).get("report") if request.report else None
         ),
         step_time_limit_s=step_limit_s(),
+        heap_hint=hint,
     )
 
 

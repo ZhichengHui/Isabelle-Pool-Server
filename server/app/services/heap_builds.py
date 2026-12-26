@@ -17,6 +17,7 @@ from server.app.core.logging import get_logger
 
 from . import build_process, heap_build_log, heap_freshness
 from .heap_errors import HeapBuildFailed, HeapBuildInProgress, HeapNameTaken, HeapNotFound
+from .heap_files import parents, size_mb
 from .heap_sources import session_files
 
 logger = get_logger(__name__)
@@ -88,14 +89,22 @@ class HeapBuilds:
         running = self._builds.get(key)
         if running is not None and running.active:
             return running.entry
-        self._claim_name(key, replace)
+        for session in (name, *parents(root_text, name)):  # the build makes the images of all these
+            self._claim_name((task_group, project, session), replace)
+        before = self._entries.get(key)
         entry: Dict[str, Any] = {
             "task_group": task_group, "project": project, "session_name": name,
-            "root_dir": root_dir, "root_text": root_text, "theory_files": [], "fingerprint": "",
+            "root_dir": root_dir, "root_text": root_text, "fingerprint": "",
+            # until the build has its own: whose image is on disk
+            "theory_files": (before or {}).get("theory_files") or [],
             "status": QUEUED, "error": None, "build_log_tail": "", "built_at": None,
             "ended_at": None, "elapsed_s": None, "built_by": built_by,
         }
-        build = Build(entry, self._entries.get(key), sources,
+        await asyncio.to_thread(self._require_space, entry, before)  # type: ignore[attr-defined]
+        running = self._builds.get(key)
+        if running is not None and running.active:  # another request started it meanwhile
+            return running.entry
+        build = Build(entry, before, sources,
                       self.state_dir / "_logs" / f"{task_group}-{name}.log")
         self._builds[key], self._entries[key] = build, entry
         self._persist(entry)
@@ -216,14 +225,18 @@ class HeapBuilds:
         except Exception as e:  # pylint: disable=broad-exception-caught
             logger.exception("heap build of %s", key_of(entry))
             error = f"isabelle build could not be run: {type(e).__name__}: {e}"
+        error = await asyncio.to_thread(self._after_build, build, log, error)  # type: ignore[attr-defined]
         self._finish_build(build, log, error)
 
     def _cancelled(self, build: Build) -> None:
         if build.started_at is None and build.before is not None:
             self._entries[key_of(build.entry)] = build.before  # never started: the old heap stands
             self._persist(build.before)
-        self._finish_build(build, build_process.tail(build.log_path, None) if build.started_at else "",
-                           f"cancelled after {heap_freshness.seconds_since(build.queued_at)} s")
+        log = build_process.tail(build.log_path, None) if build.started_at else ""
+        error = f"cancelled after {heap_freshness.seconds_since(build.queued_at)} s"
+        if build.started_at:
+            self._after_build(build, log, error)  # type: ignore[attr-defined]
+        self._finish_build(build, log, error)
 
     def _finish_build(self, build: Build, log: str, error: Optional[str]) -> None:
         entry, now = build.entry, time.time()
@@ -244,7 +257,8 @@ class HeapBuilds:
         """`entry` as it is now: the live log of a running build, and for a built heap whether it
         is still up to date. `state` is queued | building | built | stale | failed."""
         build = self._builds.get(key_of(entry))
-        out = {**entry, "state": entry["status"], "time_limit_s": Heap.BUILD_TIMEOUT_S}
+        out = {**entry, "state": entry["status"], "time_limit_s": Heap.BUILD_TIMEOUT_S,
+               "size_mb": 0.0 if self._foreign(entry) else size_mb(entry["session_name"])}  # type: ignore[attr-defined]
         again = call("isabelle_build_heap", entry)
         if build is not None and build.active and build.entry is entry:
             return self._view_active(out, build, again)

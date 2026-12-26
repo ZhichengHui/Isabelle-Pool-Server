@@ -24,6 +24,10 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   //private val helper_thy = "$ISABELLE_REPL_HOME/thys/IsabelleREPL"
   private val helper_thy = initial_thys.headOption.getOrElse("$ISABELLE_REPL_HOME/thys/IsabelleREPL")
 
+  /** The base name of the wrapper theory that brings the session's imports. */
+  def wrapper_name: String =
+    Library.space_explode('/', helper_thy).lastOption.getOrElse("").stripSuffix(".thy")
+
   private var session_thys: Map[String, Thy_Info] = Map.empty
 
   private var current_field: String = field
@@ -152,7 +156,7 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
             }
       }
 
-    val wrapper_base = Library.space_explode('/', helper_thy).lastOption.getOrElse("").stripSuffix(".thy")
+    val wrapper_base = wrapper_name
     val wrappers = doc_nodes.collect {
       case (theory, node) if Long_Name.base_name(theory) == wrapper_base && node.has_thy => node
     }.toList
