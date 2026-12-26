@@ -128,13 +128,15 @@ async def hint(group=f"h{RUN}", where="hint"):
     out, last, notes = await opened(top, group, heap)
     check(f"{where}: after it nothing is checked again", last["state"] == "clean" and time.time() - t < 30
           and "moved" in out and not notes, f"{time.time() - t:.0f} s {out.get('moved')} {notes}")
-    # C changes: it is checked because of the change; A is as before
+    # C changes: it is checked because of the change; A is as before, and the heap is out of date
     theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\nlemma c2: "True" by simp\n' + SLEEP % 10)
     theory(f"{where}/Top", "C", 'lemma "True" by (rule c)\n')
     await call(app.isabelle_close, top, destroy=True)
     _, _, notes = await opened(top, group)
     text = "\n".join(notes)
-    check(f"{where}: a changed file is not named", not notes, text)
+    check(f"{where}: a changed file is not named, the unchanged one is, with a new heap for it",
+          text.partition(" This took")[0].endswith(f"changed: {a} (4th time).") and 'theories "A"' in text
+          and heap not in text and re.search(rf'in {c} import "\w+\.A" for A', text), text)
     await call(app.isabelle_close, top, destroy=True)
 
 
