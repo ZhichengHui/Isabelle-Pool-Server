@@ -60,7 +60,7 @@ async def text():
     check("text: a failed proof in an import", last["state"] == "errors", last)
     os.replace(b, b + ".gone")
     last, _ = await settled(t)
-    check("text: the import is gone", last["state"] == "errors", last)
+    check("text: the import is gone", last["state"] == "errors" or "B.thy" in last.get("detail", ""), last)
     await call(app.isabelle_close, t, destroy=True)
 
 

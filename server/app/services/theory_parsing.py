@@ -11,6 +11,7 @@ single correct implementation: comments (nested) are stripped first, then the
 from __future__ import annotations
 
 import re
+from itertools import takewhile
 from typing import List, Optional, Tuple
 
 from server.app.core.config import RegularExp
@@ -31,7 +32,8 @@ _THEORY_LINE_RE = re.compile(
     r'(?m)^[ \t]*theory\s+(?:"([^"\n]+)"|([A-Za-z0-9_\'.-]+))'
 )
 #: Words that are header syntax, not import names.
-_NOISE = {"imports", "begin", "theory", "keywords"}
+_NOISE = {"imports", "begin", "theory"}
+_AFTER_IMPORTS = {"options", "keywords", "abbrevs"}  # what may follow the imports in a header
 
 
 def strip_theory_comments(text: str) -> str:
@@ -72,8 +74,7 @@ def parse_theory_header(text: str) -> Tuple[Optional[str], List[str]]:
     Comments are stripped (nested) before matching, so a leading
     `(* TASK: ... imports=... *)`-style comment can never pollute the import
     list. The imports run from the `imports` keyword after the theory name to
-    `begin` (or EOF), tokenized as quoted or bare names; header syntax words
-    (`keywords`, `begin`, …) are excluded.
+    `options`, `keywords`, `abbrevs`, `begin` (or EOF), tokenized as quoted or bare names.
     """
     stripped = strip_theory_comments(text)
     m = _THEORY_LINE_RE.search(stripped)
@@ -89,7 +90,8 @@ def parse_theory_header(text: str) -> Tuple[Optional[str], List[str]]:
     raw = after[: bm.start()] if bm is not None else after
     imports = [
         tok
-        for tok in (t.strip('"') for t in _IMPORT_TOKEN_RE.findall(raw))
+        for tok in (t.strip('"') for t in takewhile(
+            lambda t: t not in _AFTER_IMPORTS, _IMPORT_TOKEN_RE.findall(raw)))
         if tok and tok not in _NOISE
     ]
     return name, imports

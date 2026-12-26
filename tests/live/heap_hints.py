@@ -33,9 +33,12 @@ async def hint(group=f"h{RUN}", where="hint"):
     for f in (top, other):
         await call(app.isabelle_close, f, destroy=True)
     _, last, notes = await opened(top, group)
+    check(f"{where}: the second time, no hint yet", last["state"] == "clean" and not notes, (notes, last))
+    await call(app.isabelle_close, top, destroy=True)
+    _, last, notes = await opened(top, group)
     text = "\n".join(notes)
     check(f"{where}: checked again: files, how often, seconds, the call that builds a heap",
-          len(notes) == 1 and f"{a} (2nd time), {c} (2nd time)" in text and "soon" not in text
+          len(notes) == 1 and f"{a} (3rd time), {c} (3rd time)" in text and "soon" not in text
           and 60 <= int(re.search(r"took (\d+) s", text).group(1)) <= 75 and "isabelle_build_heap(" in text, text)
     _, notes = await settled(top)
     check(f"{where}: not repeated", not notes, notes)
@@ -50,7 +53,7 @@ async def hint(group=f"h{RUN}", where="hint"):
     _, _, notes = await opened(top, group)
     text = "\n".join(notes)
     check(f"{where}: the heap exists: the call that opens the file on it",
-          "(3rd time)" in text and "contains them with the same content" in text
+          "(4th time)" in text and "contains them with the same content" in text
           and f"heap_session='{heap}')" in text and f'"{heap}.C" for C' in text, text)
     theory(f"{where}/Top", f'"{heap}.C"', 'lemma "True" by (rule c)\n')
     t = time.time()
@@ -64,7 +67,7 @@ async def hint(group=f"h{RUN}", where="hint"):
     _, _, notes = await opened(top, group)
     text = "\n".join(notes)
     check(f"{where}: a changed file is not named, the unchanged one is, with a new heap for it",
-          text.partition(" This took")[0].endswith(f"changed: {a} (4th time).") and 'theories "A"' in text
+          text.partition(" This took")[0].endswith(f"changed: {a} (5th time).") and 'theories "A"' in text
           and heap not in text and re.search(rf'in {c} import "\w+\.A" for A', text), text)
     await call(app.isabelle_close, top, destroy=True)
 

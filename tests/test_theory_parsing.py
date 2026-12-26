@@ -133,3 +133,8 @@ def test_build_verify_extract_imports_delegates():
     ]
     # default preserved: no imports found -> ["Main"]
     assert verifier.extract_imports("lemma a: True by simp") == ["Main"]
+
+
+def test_what_follows_the_imports_in_a_header_is_no_import():
+    text = 'theory T\n  imports Main "S.options"\n  options [skip_proofs]\n  keywords "foo" :: thy_decl\n  abbrevs "x" = "y"\nbegin'
+    assert parse_theory_header(text) == ("T", ["Main", "S.options"])
