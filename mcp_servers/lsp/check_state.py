@@ -36,6 +36,8 @@ def unfinished(binding: Any) -> Optional[str]:
     rep = binding.last_report or {}
     if not rep.get("timed_out"):
         return None
+    if rep.get("error") and not rep.get("commands"):  # nothing read yet: the server says why
+        return f"{binding.file_path} ({rep['error']})"
     now = time.monotonic()
 
     def running(cmd: Dict[str, Any], key: Tuple[Any, ...]) -> str:

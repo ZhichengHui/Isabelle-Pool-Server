@@ -225,6 +225,14 @@ def test_an_unfinished_check_says_what_it_waits_for(ips):
     assert out["state"] == "still checking" and "Errors so far: 2 failed" in out["state_detail"]
 
 
+def test_a_file_whose_imports_are_still_loading_says_so(ips):
+    ips.report = {"success": False, "timed_out": True, "commands": [], "error": "loading 207 theories from source: X.Y"}
+    _, out = _call(lsp.isabelle_diagnostic_messages, ips.file)
+    assert out["state"] == "still checking" and "loading 207 theories from source" in out["state_detail"]
+    _, out = _call(lsp.isabelle_query, ips.file, "thm TrueI")
+    assert out["error"] == "not_finished" and "loading 207 theories from source" in out["detail"]
+
+
 def test_seconds_of_a_running_import_count_from_the_first_check():
     b = FileBinding("/p/A.thy", "s", "l", "g", last_report=IMPORT_RUNS)
     (key,) = check_state.running_keys(IMPORT_RUNS)
