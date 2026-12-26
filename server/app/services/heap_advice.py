@@ -16,10 +16,11 @@ _SHOWN = 8
 
 
 def own_heap_dirs(heap_pool: Any, task_group: str) -> Dict[str, str]:
-    """Heap name -> its ROOT directory, for the built heaps of the group (of several with one name
-    the one built last: the image file is its)."""
-    built = [e for e in _entries(heap_pool, task_group) if e.get("built_at")]
-    return {e["session_name"]: e["root_dir"] for e in sorted(built, key=lambda e: e["built_at"])}
+    """Heap name -> its ROOT directory, for the heaps of the group (of several with one name the
+    one built last: the image file is its). Also one that is being built again: its directory is
+    known, and Isabelle says whether the image on disk is usable."""
+    return {e["session_name"]: e["root_dir"] for e in sorted(
+        _entries(heap_pool, task_group), key=lambda e: e.get("built_at") or 0) if e.get("root_dir")}
 
 
 def _entries(heap_pool: Any, task_group: Optional[str] = None) -> List[Dict[str, Any]]:

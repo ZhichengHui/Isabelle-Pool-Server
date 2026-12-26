@@ -83,6 +83,14 @@ def test_a_heap_of_the_group_is_checked_with_its_directory(heaps, monkeypatch): 
     assert sel["field"] == "Lib" and asked == [("Lib", ("/w/lib",))]
 
 
+def test_the_directory_of_a_heap_stays_known_while_it_is_built_again():
+    class Rebuilding(_Heaps):
+        def list(self, group=None):
+            return [{**e, "built_at": None} for e in super().list(group)]
+
+    assert heap_advice.own_heap_dirs(Rebuilding(("g", "H", "/w/p")), "g") == {"H": "/w/p"}
+
+
 def _note(imports, field="HOL", pool=None, dirs=(), heaps_known=None):
     sel = image_select.selection(imports, field, tuple(dirs), heaps_known)
     return heap_advice.source_note(sel, dirs, pool or _Heaps(), "g")
