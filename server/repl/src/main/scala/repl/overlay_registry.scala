@@ -100,7 +100,7 @@ object Overlay_Queries {
       node_name: Document.Node.Name,
       skip_end: Boolean
   ): Option[Command] = {
-    val snapshot = session.await_stable_snapshot().switch(node_name)
+    val snapshot = Stable_Snapshot.await(session).switch(node_name)
     snapshot.node.commands.reverse.iterator
       .find(command => !command.is_ignored && !(skip_end && command.span.name == "end"))
   }
@@ -112,7 +112,7 @@ object Overlay_Queries {
       session: Headless.Session,
       node_name: Document.Node.Name
   ): Option[Command] = {
-    val snapshot = session.await_stable_snapshot().switch(node_name)
+    val snapshot = Stable_Snapshot.await(session).switch(node_name)
     val state = session.get_state()
     snapshot.node.commands.iterator.find { command =>
       !command.is_ignored &&
@@ -146,7 +146,7 @@ object Overlay_Queries {
       while (!done && System.currentTimeMillis() < deadline) {
         session.output_delay.sleep()
         val (finished, lines, _) =
-          instance_results(session.await_stable_snapshot().switch(node_name), host, instance)
+          instance_results(Stable_Snapshot.await(session).switch(node_name), host, instance)
         done = finished
         if (!done && !satisfied && enough(lines)) {
           satisfied = true
@@ -154,7 +154,7 @@ object Overlay_Queries {
         }
       }
       val (_, content, errors) =
-        instance_results(session.await_stable_snapshot().switch(node_name), host, instance)
+        instance_results(Stable_Snapshot.await(session).switch(node_name), host, instance)
       (done || satisfied, content, errors)
     }
     finally { registry.remove(session, List(instance)) }

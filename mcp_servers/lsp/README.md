@@ -43,7 +43,7 @@ since the last sync, the new text is pushed via `load_document(report=true)`
 A load waits until every command is processed, at most `..._LOAD_TIMEOUT`. When it
 times out, the results of `isabelle_open`, `isabelle_sync` and every file-scoped
 tool that are JSON objects get `still_running`: the commands still running (line,
-kind, `running_for_s`, the seconds since this MCP first saw the command running)
+kind, `running_for_s`, the seconds since the command itself began to run, `null` if not known)
 and a note. Their results are missing; other commands may be incomplete (PIDE
 checks later proofs in parallel, so their errors can still appear). A command that
 does not terminate makes every later check of the file wait the full budget until
@@ -57,7 +57,12 @@ longer (its memory guard loop looks every 5 s) and reports it failed with
 the command changes. PIDE does not run the stopped command again while it and the
 text before it are unchanged. Then `still_running` carries no reminders (its note
 says when the server stops the command), and `isabelle_multi_attempt` takes the
-limit as its default `timeout`.
+limit as its default `timeout`. A command of an imported file has a larger limit
+(`ISABELLE_IMPORT_STEP_TIME_LIMIT_S`, 300 s); its message in `imported_files` names
+the file and the line.
+
+A check whose time ends while the prover is still loading theories from source has
+the error `loading N theories from source: ...`; loading goes on, ask again.
 
 **Security**: like the HTTP API it wraps, this server has NO authentication —
 the streamable-http transport binds 127.0.0.1 by default; deploy behind a

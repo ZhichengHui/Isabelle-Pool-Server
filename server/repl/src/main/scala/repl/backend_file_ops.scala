@@ -151,8 +151,7 @@ trait Backend_File_Ops { this: ReplBackend =>
    *  no ML probes — so it is safe at ANY document position, including past a trailing
    *  theory `end` (where the channel probes of Backend_Probes hang). Consumed via
    *  GET /api/v1/sessions/{id}/command_at_line by the LSP-like file-sync mode. */
-  def command_at_line(line: Int): String = {
-    Repl_Output.reset()
+  def command_at_line(line: Int): String = line_query {
     repl_session.command_at_line(line)
   }
 
@@ -162,8 +161,7 @@ trait Backend_File_Ops { this: ReplBackend =>
    *  REQUIRES the `show_states` PIDE option (state messages only exist with it on —
    *  ISABELLE_SHOW_STATES, default true since Stage 2.2). Consumed via
    *  GET /api/v1/sessions/{id}/goals by the LSP-like file-sync mode. */
-  def goals_at_line(line: Int): String = {
-    Repl_Output.reset()
+  def goals_at_line(line: Int): String = line_query {
     repl_session.goals_at_line(line)
   }
 
@@ -171,8 +169,7 @@ trait Backend_File_Ops { this: ReplBackend =>
    *  {found, range, contents: [str]}. Snapshot + Rendering — no evaluation, no
    *  edits, no overlays. Consumed via GET /api/v1/sessions/{id}/hover by the
    *  LSP-like file-sync mode. */
-  def hover_at(line: Int, col: Int): String = {
-    Repl_Output.reset()
+  def hover_at(line: Int, col: Int): String = line_query {
     repl_session.hover_at(line, col)
   }
 
@@ -181,8 +178,7 @@ trait Backend_File_Ops { this: ReplBackend =>
    *  defined in the entry node itself resolve to in-node line ranges. Snapshot
    *  markup only — no evaluation. Consumed via GET /api/v1/sessions/{id}/definition
    *  by the LSP-like file-sync mode. */
-  def definition_at(line: Int, col: Int): String = {
-    Repl_Output.reset()
+  def definition_at(line: Int, col: Int): String = line_query {
     repl_session.definition_at(line, col)
   }
 
@@ -196,13 +192,18 @@ trait Backend_File_Ops { this: ReplBackend =>
    *  `max_proofs` and an optional space-separated `provers` list. JSON:
    *  {found, subgoals, results} or {found:false, subgoals, error}. Semaphore-bounded
    *  server-side like the other sledgehammer entry points. */
-  def sledgehammer_at_command(index: Int, subgoal: Int, timeout_s: Int, max_proofs: Int, provers: String): String = {
-    Repl_Output.reset()
+  def sledgehammer_at_command(index: Int, subgoal: Int, timeout_s: Int, max_proofs: Int, provers: String): String = line_query {
     repl_session.sledgehammer_at_command(index, subgoal, timeout_s, max_proofs, provers)
   }
 
-  def sledgehammer_at(line: Int, subgoal: Int, timeout_s: Int): String = {
-    Repl_Output.reset()
+  def sledgehammer_at(line: Int, subgoal: Int, timeout_s: Int): String = line_query {
     repl_session.sledgehammer_at(line, subgoal, timeout_s)
+  }
+
+  /** Answer a line query; when the prover is still loading, the answer says so. */
+  private def line_query(answer: => String): String = {
+    Repl_Output.reset()
+    try answer
+    catch { case exn: Stable_Snapshot.Not_Ready => Json_Reports.line_query_not_found(exn.text) }
   }
 }

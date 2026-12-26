@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -226,7 +227,7 @@ def test_an_unfinished_check_says_what_it_waits_for(ips):
     _, out = _call(lsp.isabelle_diagnostic_messages, ips.file)
     assert out["state"] == "still checking" and out["success"] is False and list(out)[0] == "state"
     detail = out["state_detail"]
-    assert "/p/B.thy (running: line 12 `by` for 0 s; 7 commands left)" in detail
+    assert "/p/B.thy (running: line 12 `by`; 7 commands left)" in detail
     assert "No errors so far" in detail and "This is not a result" in detail
     ips.report = {**FAILED, "timed_out": True}
     _, out = _call(lsp.isabelle_diagnostic_messages, ips.file)
@@ -241,11 +242,10 @@ def test_a_file_whose_imports_are_still_loading_says_so(ips):
     assert out["error"] == "not_finished" and "loading 207 theories from source" in out["detail"]
 
 
-def test_seconds_of_a_running_import_count_from_the_first_check():
-    b = FileBinding("/p/A.thy", "s", "l", "g", last_report=IMPORT_RUNS)
-    (key,) = check_state.running_keys(IMPORT_RUNS)
-    b.running_since = {key: check_state.time.monotonic() - 95}
-    assert "for 95 s" in check_state.unfinished(b)
+def test_the_seconds_of_a_running_command_are_the_ones_of_the_server():
+    entry = {**IMPORT_RUNS["imports"][0], "running": [{"line": 12, "kind": "by", "running_for_s": 95.2}]}
+    b = FileBinding("/p/A.thy", "s", "l", "g", last_report={**IMPORT_RUNS, "imports": [entry]})
+    assert "line 12 `by` for 95 s;" in check_state.unfinished(b)
 
 
 def test_a_query_answers_at_once_while_something_is_unfinished(ips):
@@ -277,7 +277,7 @@ def test_multi_attempt_does_not_open_a_file(ips):
     _, out = _call(isabelle_multi_attempt, ips.file, 2, ["x"])
     assert out[0]["verdict"] == "ok" and len(ips.acquired) == 1
     # released while idle: reopened, on the same heap
-    asyncio.run(release_once(ips.pool, 0.0, now=check_state.time.time() + 9999))
+    asyncio.run(release_once(ips.pool, 0.0, now=time.time() + 9999))
     assert ips.pool._bindings == {}
     _, out = _call(isabelle_multi_attempt, ips.file, 2, ["x"])
     assert out[0]["verdict"] == "ok"

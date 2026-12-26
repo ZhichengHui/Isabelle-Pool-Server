@@ -269,7 +269,6 @@ class LspPool(GymClientMixin):
             brief = (brief and text == binding.cached_text
                      and bool((binding.last_report or {}).get("timed_out")))
             extra = {"from_disk": True} if Config.MULTI_FILE else {}
-            started = time.monotonic()
             opening.stage(self, canon, opening.CHECK)
             c = await self.client()
             def load():
@@ -297,31 +296,25 @@ class LspPool(GymClientMixin):
                 binding.cached_text = None
                 binding.last_report = {"commands": [], "success": False,
                                        "error_kind": "prover_died", "error": result.get("error")}
-                binding.running_since = {}
                 return True
             binding.cached_text = text
             binding.last_report = result.get("report") or {}
             binding.step_time_limit_s = result.get("step_time_limit_s")
-            binding.running_since = {
-                key: binding.running_since.get(key, started)
-                for key in check_state.running_keys(binding.last_report)
-            }
             return changed if Config.MULTI_FILE else True
 
     def running_commands(self, binding: FileBinding) -> List[Dict[str, Any]]:
         """The commands the last report shows `running`, if that load timed out:
-        line, kind and the seconds since this MCP first saw each running."""
+        line, kind and the seconds since each began to run (from the prover's messages;
+        None when the server does not know the start)."""
         rep = binding.last_report or {}
         if not rep.get("timed_out"):
             return []
-        now = time.monotonic()
         out = []
         for cmd in rep.get("commands") or []:
             if cmd.get("status") != "running":
                 continue
-            since = binding.running_since.get((cmd.get("node_line"), cmd.get("kind")), now)
             out.append({"line": cmd.get("line"), "kind": cmd.get("kind"),
-                        "running_for_s": round(now - since)})
+                        "running_for_s": cmd.get("running_for_s")})
         return out
 
     async def call(self, binding: FileBinding, fn, *args, **kwargs):

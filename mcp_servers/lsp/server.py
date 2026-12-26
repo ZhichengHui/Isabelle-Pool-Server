@@ -145,6 +145,12 @@ def synced_tool(**kw):
     return deco
 
 
+RUNNING_FOR_NOTE = (
+    "running_for_s is the time since the command itself began to run, not the time of the check: "
+    "a small number means that the check ended while a short step was running, not that the step "
+    "is slow. null means that its start is not known.")
+
+
 def _attach_still_running(out: Any, file_path: Any) -> Any:
     """If the file's last sync timed out with commands still running, add them
     to a JSON-object result as `still_running` (line, kind, running_for_s), so
@@ -183,10 +189,12 @@ def _attach_still_running(out: Any, file_path: Any) -> Any:
             "commands were still running: their results are missing, and the results of other "
             f"commands may be incomplete. The server stops a command that runs longer than {limit:.0f} s "
             "and reports it failed (error_kind step_timeout); check the file again to see whether "
-            "each one finished or was stopped."
+            "each one finished or was stopped. " + RUNNING_FOR_NOTE
         )
         return dump_json(result)
     for cmd in running:
+        if cmd["running_for_s"] is None:
+            continue
         r = reminder(cmd["running_for_s"], f"the command at line {cmd['line']} ({cmd['kind']})")
         if r:
             cmd["reminder"] = r["message"]
@@ -198,8 +206,7 @@ def _attach_still_running(out: Any, file_path: Any) -> Any:
         f"The last check of this file stopped after {Config.LOAD_TIMEOUT:.0f} s because these "
         "commands were still running: their results are missing, and the results of other "
         "commands may be incomplete. A command that runs longer than a check waits is not "
-        "necessarily stuck: running_for_s counts from the start of the first check that "
-        "saw it running (it restarts when the command's line changes), so compare it with the "
+        "necessarily stuck. " + RUNNING_FOR_NOTE + " Compare it with the "
         "time the step may take and check again while it is below. A command that keeps "
         "running (e.g. metis or auto that does not terminate) makes every check of the file "
         "wait this long until it is changed, and every isabelle_query on the file waits for it."
@@ -215,7 +222,9 @@ def _attach_imported_files(result: dict, entries: list) -> None:
         if e.get("errors_total"):
             item["errors_total"] = e["errors_total"]
             item["errors"] = [{k: v for k, v in x.items() if k != "id"} for x in e.get("errors") or []]
-        for key in ("running", "commands_left", "sorry_lines"):
+        if e.get("running"):
+            item["running"] = [{"running_for_s": None, **c} for c in e["running"]]
+        for key in ("commands_left", "sorry_lines"):
             if e.get(key):
                 item[key] = e[key]
         shown.append(item)
@@ -224,6 +233,8 @@ def _attach_imported_files(result: dict, entries: list) -> None:
         result["imported_files_note"] = (
             "Imported files are still being checked. This goes on in the background; the next "
             "check of the file continues from there.")
+        if any(e.get("running") for e in entries):
+            result["imported_files_note"] += " " + RUNNING_FOR_NOTE
 
 
 async def _bound(file_path: str, *how: Any):

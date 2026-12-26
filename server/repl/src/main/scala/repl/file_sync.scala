@@ -18,11 +18,13 @@ final class File_Sync(session: Headless.Session) {
   private val id: UUID.T = UUID.random()
   private var file: Option[Document.Node.Name] = None
   private var theories: List[Document.Node.Name] = Nil  // topological order, `file` last
+  private var unused: List[Document.Node.Name] = Nil  // given up, not emptied yet
 
   private def resources: Headless.Resources = session.resources
 
   /** The file being shown, and the theories it is made of (itself included). */
   def nodes: List[Document.Node.Name] = theories
+  def shown: Option[Document.Node.Name] = file
 
   /** The node of a theory file, named as an import of it from another file names it: under
    *  its session when the session directories know the file, Draft otherwise. A file whose
@@ -39,6 +41,8 @@ final class File_Sync(session: Headless.Session) {
     val names = deps.theories
     resources.load_theories(session, id, names, deps.loaded_files,
       unicode_symbols = false, progress = new Progress)
+    val known = theories.toSet
+    Stable_Snapshot.set_loading(session, names.filterNot(n => n == node || known(n)).map(_.theory))
     val current = names.toSet
     val dropped = theories.filterNot(current)
     theories = names
@@ -49,10 +53,15 @@ final class File_Sync(session: Headless.Session) {
 
   /** Give up theories; the ones nobody needs any more are emptied, which frees their memory. */
   private def drop(names: List[Document.Node.Name]): Unit =
-    if (names.nonEmpty) {
-      resources.unload_theories(session, id, names)
-      val (purged, _) = resources.purge_theories(Some(names))
-      session.update(Document.Blobs.empty, purged.flatMap(File_Sync.clear_edits(session, _)))
+    if (names.nonEmpty || unused.nonEmpty) {
+      if (names.nonEmpty) resources.unload_theories(session, id, names)
+      unused = (unused ::: names).distinct
+      Stable_Snapshot.await(session)  // may fail: before anything is purged, `unused` keeps them
+      val (purged, _) = resources.purge_theories(Some(unused))
+      unused = Nil
+      Stable_Snapshot.unlimited {
+        session.update(Document.Blobs.empty, purged.flatMap(File_Sync.clear_edits(session, _)))
+      }
     }
 
   def release(): Unit = {
@@ -72,7 +81,7 @@ final class File_Sync(session: Headless.Session) {
     val deadline = start + budget_ms
 
     def settled(): Boolean = {
-      val version = session.await_stable_snapshot().version
+      val version = Stable_Snapshot.await(session).version
       val state = session.get_state()
       theories.forall(name =>
         File_Sync.settled(state, version, version.nodes(name).commands.iterator))
@@ -80,7 +89,7 @@ final class File_Sync(session: Headless.Session) {
     File_Sync.await(session, deadline)(settled())
 
     val own = Document_Utils.node_status_report(session, node, 1, 0L, absolute_lines = true)
-    val version = session.await_stable_snapshot().version
+    val version = Stable_Snapshot.await(session).version
     val state = session.get_state()
     val imports = theories.filterNot(_ == node)
     val entries = imports.map(import_entry(state, version, _))
@@ -133,7 +142,8 @@ final class File_Sync(session: Headless.Session) {
         "errors_total" -> failed.length,
         "errors" -> errors,
         "running" -> running.take(File_Sync.MAX_ERRORS).map(c =>
-          JSON.Object("line" -> line(c), "kind" -> c.span.name): JSON.T),
+          (JSON.Object("line" -> line(c), "kind" -> c.span.name) ++
+            Running_Clock.json(session, state, version, c)): JSON.T),
         "commands_left" ->
           commands.takeWhile(p => !File_Sync.is_cancelled(state, version, p._1))
             .count(p => p._2 == "running" || p._2 == "unprocessed"),
@@ -142,7 +152,7 @@ final class File_Sync(session: Headless.Session) {
 
   /** Whether the current file's final `end` was executed: other theories can then import it. */
   private def ended(node: Document.Node.Name): Boolean = {
-    val version = session.await_stable_snapshot().version
+    val version = Stable_Snapshot.await(session).version
     val state = session.get_state()
     version.nodes(node).commands.reverse.iterator.find(!_.is_ignored).exists(command =>
       command.span.name == "end" && File_Sync.status(state, version, command) == "ok")
@@ -157,17 +167,18 @@ final class File_Sync(session: Headless.Session) {
       val base = "IPS_Query_" + id.toString.replace("-", "").nn.take(12)
       val name = Document.Node.Name(node.master_dir + "/" + base + ".thy", theory = base)
       val head = "theory " + base + "\n  imports " + quote(node.theory_base_name) + "\nbegin\n"
+      val source = head + text + "\nend\n"
       val thy =
         Resources.Thy(name = name, pos = Position.none, imports = List(node -> Position.none),
           options = Nil, keywords = Nil, abbrevs = Nil).eval_conditions(session.conditions)
       try {
         session.update(Document.Blobs.empty, List(
           name -> Document.Node.Thy[Text.Edit, Text.Perspective](thy),
-          name -> Edit_Utils.edit_from_text_edit(Text.Edit.insert(0, head + text + "\nend\n")),
+          name -> Edit_Utils.edit_from_text_edit(Text.Edit.insert(0, source)),
           name -> Edit_Utils.set_required_edit(true)))
         Document_Utils.output_command_at_offset(session, name, head.length, budget_ms)
       }
-      finally session.update(Document.Blobs.empty, File_Sync.clear_edits(session, name))
+      finally session.update(Document.Blobs.empty, File_Sync.clear_edits(name, source))
     }
 }
 
@@ -218,8 +229,10 @@ object File_Sync {
   }
 
   /** Empty a node and stop requiring it. */
-  def clear_edits(session: Headless.Session, name: Document.Node.Name): List[Document.Edit_Text] = {
-    val text = Document_Utils.node_source(session, name)
+  def clear_edits(session: Headless.Session, name: Document.Node.Name): List[Document.Edit_Text] =
+    clear_edits(name, Document_Utils.node_source(session, name))
+
+  def clear_edits(name: Document.Node.Name, text: String): List[Document.Edit_Text] = {
     val remove: List[Document.Edit_Text] =
       if (text.isEmpty) Nil
       else List(name -> Edit_Utils.edit_from_text_edits(Text.Edit.removes(0, text)))

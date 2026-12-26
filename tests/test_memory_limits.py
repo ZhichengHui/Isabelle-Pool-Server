@@ -377,3 +377,25 @@ def test_a_candidate_cancelled_for_memory_is_not_reported_as_timed_out():
     assert hog["cancelled"] == "memory" and hog["report"]["timed_out"] is False
     assert not hog["report"]["success"]
     assert light["cancelled"] is None and light["report"]["success"]
+
+
+def test_a_step_of_an_imported_file_has_a_larger_limit_and_a_message_with_file_and_line():
+    own = {"id": 71, "execs": [1], "line": 3, "kind": "by"}
+    imported = {"id": 72, "execs": [2], "line": 12, "kind": "apply", "file": "/p/Base.thy"}
+    raw = StepRaw([own, imported])
+    sess = FakeSession(raw)
+    g = MemoryGuard(types.SimpleNamespace(_lru={0: sess}), 16384, step_limit_s=30,
+                    import_step_limit_s=300)
+    g.tick(now=1000.0)
+    g.tick(now=1030.0)
+    assert raw.cancelled_ids == [71]
+    assert g.tick(now=1295.0) == []
+    g.tick(now=1300.0)
+    assert raw.cancelled_ids == [71, 72]
+    report = {"commands": [], "imports": [{"file": "/p/Base.thy", "status": "failed", "errors": [
+        {"id": 72, "line": 12, "kind": "apply", "text": ""}]}]}
+    assert annotate_report(sess, report, started_at=0.0) == "step_timeout"
+    text = report["imports"][0]["errors"][0]["text"]
+    assert "line 12 of /p/Base.thy" in text and "300 s" in text
+    # never below the limit of the open file; off with it
+    assert MemoryGuard(None, 1, step_limit_s=600, import_step_limit_s=300).import_step_limit_s == 600

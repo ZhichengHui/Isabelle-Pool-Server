@@ -26,11 +26,6 @@ class FileBinding:
     heap_session: Optional[str] = None
     cached_text: Optional[str] = None
     last_report: Optional[Dict[str, Any]] = None
-    # check_state.running_keys of each command the last report shows `running` -> the
-    # monotonic time of the load in which this MCP first saw it running (a
-    # lower bound of when it started: PIDE keeps an unchanged command running
-    # across incremental syncs).
-    running_since: Dict[Tuple[Any, ...], float] = field(default_factory=dict)
     # the server's step time limit (s) from its last load_document answer; None = no limit.
     # With a limit, the server stops a command that runs longer and reports it failed.
     step_time_limit_s: Optional[float] = None

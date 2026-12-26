@@ -247,6 +247,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
     }
     val session = server.the_session(session_id)
     Heap_Watch.attach(session)
+    Running_Clock.attach(session)
     // A failed initial load (theory error, interrupt, shutdown) must not leave the
     // started prover behind: the caller never receives a handle to it.
     try {

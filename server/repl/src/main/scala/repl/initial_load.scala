@@ -27,7 +27,12 @@ object Initial_Load {
     try session.use_theories(theories, progress = progress)
     catch {
       case exn: Throwable if Exn.is_interrupt(exn) && expired =>
-        val open = unfinished(session)
+        val open =
+          try unfinished(session)
+          catch {
+            case not_ready: Stable_Snapshot.Not_Ready =>  // nothing is known of the files yet
+              error(s"$NOT_FINISHED after ${limit.seconds.toInt} s: ${not_ready.text}")
+          }
         // a shared prover goes on living: take back what nobody else needs
         val (purged, _) = session.resources.purge_theories(Some(open.map(_._1)))
         session.update(Document.Blobs.empty, purged.flatMap(File_Sync.clear_edits(session, _)))
@@ -40,7 +45,7 @@ object Initial_Load {
 
   /** The theory files with commands left to run, and those that are running ("line N: by"). */
   private def unfinished(session: Headless.Session): List[(Document.Node.Name, List[String])] = {
-    val version = session.await_stable_snapshot().version
+    val version = Stable_Snapshot.await(session).version
     val state = session.get_state()
     (for {
       name <- version.nodes.topological_order.iterator

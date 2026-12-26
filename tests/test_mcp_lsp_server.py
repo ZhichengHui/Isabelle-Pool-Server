@@ -694,23 +694,22 @@ def _timed_out_report(*running):
     return {"success": False, "timed_out": True, "commands": cmds}
 
 
-def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_path, monkeypatch):
+def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_path):
     f = tmp_path / "T.thy"
     f.write_text("theory T imports Main begin\nlemma t: True by (metis foo)\nend\n")
     pool = _pool_with_fake()
-    clock = [100.0]
-    monkeypatch.setattr("mcp_servers.lsp.pool.time.monotonic", lambda: clock[0])
-    pool._client.next_reports = [_timed_out_report((5, "by")), _timed_out_report((5, "by")),
+    # the server says how long each command itself has run; the length of the check does not count
+    short, unknown = _timed_out_report((5, "by")), _timed_out_report((5, "by"))
+    short["commands"][-1]["running_for_s"] = 0.1
+    pool._client.next_reports = [short, unknown,
                                  {"success": True, "commands": []}]
 
     async def run():
         binding = await pool.get_binding(str(f))
         assert await pool.sync(binding) is True
-        clock[0] = 130.0
         first = pool.running_commands(binding)
         # unchanged file, but the last load timed out: reload instead of the stale report
         assert await pool.sync(binding) is True
-        clock[0] = 160.0
         second = pool.running_commands(binding)
         assert await pool.sync(binding) is True  # still timed out before: reload again
         third = pool.running_commands(binding)
@@ -718,10 +717,10 @@ def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_pa
         return first, second, third, binding
 
     first, second, third, binding = asyncio.run(run())
-    assert first == [{"line": 5, "kind": "by", "running_for_s": 30}]
-    # the same command keeps its first-seen time across loads
-    assert second == [{"line": 5, "kind": "by", "running_for_s": 60}]
-    assert third == [] and binding.running_since == {}
+    assert first == [{"line": 5, "kind": "by", "running_for_s": 0.1}]
+    # a server that does not know the start: no number instead of a wrong one
+    assert second == [{"line": 5, "kind": "by", "running_for_s": None}]
+    assert third == []
     assert len(pool._client.loads) == 3
 
 
