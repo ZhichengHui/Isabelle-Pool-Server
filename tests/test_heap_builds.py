@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import shutil
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -349,3 +351,19 @@ def test_the_cli_waits_until_the_build_has_ended():
     assert result["error"] == "*** bad"  # the exit code of a result with an error is 1
     assert calls == [(None, True), ("H", False), ("H", False)]
     assert shown == ["heap g//p: queued, 0s", "heap g//p: building, 50s, theory H.B"]
+
+
+def test_a_heap_is_stored_without_the_sharing_pass(tmp_path, monkeypatch):
+    """`isabelle build -b` walks through the library heaps before it writes a heap (100-120 s for
+    one lemma): Poly/ML gets Isabelle's command line without that step, and otherwise unchanged."""
+    commands = fake_isabelle(monkeypatch, tmp_path)
+    asyncio.run(_pool(tmp_path).build("g", str(_project(tmp_path))))
+    options = [b for a, b in zip(commands[0], commands[0][1:]) if a == "-o"]
+    policy = next((o.split("=", 1)[1] for o in options if o.startswith("process_policy=")), "")
+    # Isabelle puts the prefix in front of the command line of `poly` and gives it to bash
+    evals = ["(PolyML.SaveState.loadHierarchy [\"/a b/HOL\"]; PolyML.print_depth 0)",
+             "Command_Line.tool (fn () => (Isabelle_Process.init_build (); "
+             "ML_Heap.share_common_data (); ML_Heap.save_child \"/a b/it's $H\"))"]
+    out = subprocess.run(["bash", "-c", policy + " printf '%s\\n' " + shlex.join(evals)],
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    assert out == [evals[0], evals[1].replace("ML_Heap.share_common_data ()", "()")]

@@ -6,6 +6,7 @@ running build. A result nobody has seen yet is handed out instead of building th
 from __future__ import annotations
 
 import asyncio
+import shlex
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,6 +25,8 @@ logger = get_logger(__name__)
 
 QUEUED, BUILDING, READY, STALE, FAILED = "queued", "building", "ready", "stale", "failed"
 ACTIVE = (QUEUED, BUILDING)
+# Isabelle's option for a command prefix of the ML process, here a script that leaves out one step.
+UNSHARED = "process_policy=bash " + shlex.quote(str(Path(__file__).with_name("poly_unshared.sh")))
 Key = Tuple[str, str, str]  # task group, project directory, session name
 
 
@@ -204,7 +207,7 @@ class HeapBuilds:
                 build.log_path.unlink(missing_ok=True)
                 rc, timed_out = await build_process.run(
                     [self.isabelle, "build", "-b", "-v", "-o", "process_output_tail=0",
-                     "-d", entry["root_dir"], entry["session_name"]],
+                     "-o", UNSHARED, "-d", entry["root_dir"], entry["session_name"]],
                     build.log_path, timeout_s=Heap.BUILD_TIMEOUT_S)
             log = await asyncio.to_thread(build_process.tail, build.log_path, None)
             if timed_out:
