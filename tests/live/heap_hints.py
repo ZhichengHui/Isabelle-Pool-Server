@@ -22,6 +22,7 @@ logging.disable(logging.INFO)
 
 FAILED = []
 RUN = f"{int(time.time()) % 1000000}"  # names of its own for every run on a server
+# `by` runs the tactic three times, so this proof takes three times as long
 SLEEP = 'lemma "True"\n  by (tactic \\<open>fn st => (Time.sleep (seconds %d.0); ' \
         'resolve_tac \\<^context> @{thms TrueI} 1 st)\\<close>)\n'
 
@@ -92,8 +93,8 @@ async def follow(case, hint):
 
 
 async def hint(group=f"h{RUN}", where="hint"):
-    a = theory(f"{where}/A", "Main", 'lemma a: "True" by simp\n' + SLEEP % 40)
-    c = theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\n' + SLEEP % 25)
+    a = theory(f"{where}/A", "Main", 'lemma a: "True" by simp\n' + SLEEP % 21)
+    c = theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\n' + SLEEP % 10)
     top = theory(f"{where}/Top", "C", 'lemma "True" by (rule c)\n')
     _, last, notes = await opened(top, group)
     check(f"{where}: first check, no hint", last["state"] == "clean" and not notes, (notes, last))
@@ -128,7 +129,7 @@ async def hint(group=f"h{RUN}", where="hint"):
     check(f"{where}: after it nothing is checked again", last["state"] == "clean" and time.time() - t < 30
           and "moved" in out and not notes, f"{time.time() - t:.0f} s {out.get('moved')} {notes}")
     # C changes: it is checked because of the change; A is as before
-    theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\nlemma c2: "True" by simp\n' + SLEEP % 25)
+    theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\nlemma c2: "True" by simp\n' + SLEEP % 10)
     theory(f"{where}/Top", "C", 'lemma "True" by (rule c)\n')
     await call(app.isabelle_close, top, destroy=True)
     _, _, notes = await opened(top, group)
