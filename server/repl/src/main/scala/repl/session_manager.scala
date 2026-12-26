@@ -228,6 +228,8 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
     val min_delay = "0.1"
     val session_option_pairs =
       ("show_states", show_states.toString) ::
+        // whatever the user's preferences say: a file is checked, not skipped (Proof_Facts)
+        ("skip_proofs", "false") :: ("quick_and_dirty", "false") ::
         ("parallel_proofs", parallel_proofs_opt) ::
         ("threads", session_threads_opt) ::
         process_policy_option() :::
@@ -247,6 +249,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
     }
     val session = server.the_session(session_id)
     Heap_Watch.attach(session)
+    Running_Clock.attach(session)
     // A failed initial load (theory error, interrupt, shutdown) must not leave the
     // started prover behind: the caller never receives a handle to it.
     try {
@@ -308,6 +311,12 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
       case None => ""
     }
 
+  /** The session directories' ROOT files as they are now: a prover reads them once, when it starts. */
+  private def roots_state(dirs: List[String]): String =
+    (for (dir <- dirs; name <- List("ROOT", "ROOTS"))
+      yield scala.util.Try(Bytes.read(Path.explode(dir) + Path.basic(name)).sha1_digest.toString)
+        .getOrElse("-")).mkString(" ")
+
   /** Under users_lock: stop the replaced sessions that no backend works on. */
   private def stop_superseded(): Unit = {
     val unused = superseded.filter(id => shared_users.getOrElse(id, Nil).isEmpty)
@@ -345,13 +354,14 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
   ): Session_Data = {
     val key = (field, dirs)
     val session_data = shared_lock.synchronized {
+      val roots = roots_state(dirs)
       val image = image_state(field)
       val current = users_lock.synchronized {
         shared_sessions.get(key).flatMap { case Shared(sd, old_image) =>
-          if (sd.session.is_ready && old_image == image) { add_user(sd.id, user); Some(sd) }
+          if (sd.session.is_ready && old_image == image + roots) { add_user(sd.id, user); Some(sd) }
           else {
             if (sd.session.is_ready) {
-              Output.writeln(s"Image $field was rebuilt: new shared session instead of ${sd.id}")
+              Output.writeln(s"Image $field or a ROOT file changed: new shared session instead of ${sd.id}")
               superseded += sd.id
               stop_superseded()
             }
@@ -369,7 +379,7 @@ class Session_Manager(show_states: Boolean, enable_cache: Boolean = false, max_c
       current.getOrElse {
         val sd = create_new_session_internal(Nil, field, dirs)
         users_lock.synchronized {
-          shared_sessions += key -> Shared(sd, if (image.isEmpty) image_state(field) else image)
+          shared_sessions += key -> Shared(sd, (if (image.isEmpty) image_state(field) else image) + roots)
           add_user(sd.id, user)
         }
         sd

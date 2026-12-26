@@ -133,7 +133,7 @@ def pressured_client():
     sm = _manager(admit=False)
 
     class _StubHeapPool:
-        def get(self, task_group, project):  # the route checks "already building" first
+        def pending(self, *_):  # the route joins a running build first
             return None
 
         def __getattr__(self, name):

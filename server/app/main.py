@@ -29,6 +29,7 @@ from server.app.errors import (
     SessionNotFound,
     SessionStartError,
     SessionStartTimeout,
+    prover_message,
 )
 from server.app.services import cgroup_scope, memory_guard
 from server.app.services.heap_pool import default_isabelle
@@ -59,6 +60,7 @@ async def lifespan(app: FastAPI):
         app.state.session_manager = sm
         # Heap pool (Stage 3): registry rebuilt from persisted manifests.
         app.state.heap_pool = HeapPool()
+        app.state.heap_pool.open_sessions = sm.list_sessions  # what uses a heap
         sm.heap_pool = app.state.heap_pool  # builds-in-flight facts for memory 503s
         # Expose pool/memory/gateway gauges on /metrics (reads sm.get_lru_info()).
         metrics.register_pool_collector(sm.get_lru_info)
@@ -74,6 +76,8 @@ async def lifespan(app: FastAPI):
         try:
             if guard is not None:
                 await guard.stop()
+            if getattr(app.state, "heap_pool", None) is not None:
+                await app.state.heap_pool.stop_builds()
             await sm.shutdown()
         finally:
             logger.info(
@@ -117,7 +121,7 @@ async def request_logging_middleware(request: Request, call_next):
 
     try:
         response = await call_next(request)
-    except Exception:
+    except Exception as exc:  # answered here: re-raised, it would close the connection as well
         duration_ms = round((time.time() - start) * 1000, 2)
         logger.exception(
             "request failed %s %s in %sms",
@@ -128,7 +132,9 @@ async def request_logging_middleware(request: Request, call_next):
         _write_request_record(request, request_id, start, duration_ms, 500, timing)
         request_timing.end(timing_token)
         reset_logging_context(token)
-        raise
+        response = _uncaught_response(exc, request_id)
+        response.headers[Logging.REQUEST_HEADER_NAME] = request_id
+        return response
 
     duration_ms = round((time.time() - start) * 1000, 2)
     response.headers[Logging.REQUEST_HEADER_NAME] = request_id
@@ -209,7 +215,8 @@ async def handle_session_start_timeout(request: Request, exc: SessionStartTimeou
 @app.exception_handler(SessionStartError)
 async def handle_session_start_error(request: Request, exc: SessionStartError):
     logger.error("session startup failed on %s: %s", request.url.path, exc)
-    return JSONResponse(status_code=500, content={"detail": str(exc) or "Session start failed"})
+    return JSONResponse(status_code=500, content={
+        "detail": str(exc) or "Session start failed", "error": "session_start_failed"})
 
 
 @app.exception_handler(ImageNotCurrent)
@@ -306,10 +313,18 @@ async def handle_heap_pool_error(request: Request, exc: HeapPoolError):
     )
 
 
+def _uncaught_response(exc: Exception, request_id: str) -> JSONResponse:
+    """500 for an exception without a handler: its type and message, and where the log has more."""
+    return JSONResponse(status_code=500, content={
+        "error": "internal_error",
+        "detail": f"{type(exc).__name__}: {prover_message(exc)} (request {request_id} in the server log)",
+    })
+
+
 @app.exception_handler(Exception)
 async def handle_uncaught_exception(request: Request, exc: Exception):
     logger.exception("uncaught exception on %s", request.url.path)
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+    return _uncaught_response(exc, getattr(request.state, "request_id", "-"))
 
 
 app.add_middleware(

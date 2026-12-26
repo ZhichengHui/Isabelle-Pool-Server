@@ -69,19 +69,24 @@ def field_for(suggested: Optional[str]) -> str:
 
 async def file_context(
     client: PoolAsyncClient, text: str, file_path: str, heap_session: Optional[str] = None,
+    task_group: Optional[str] = None, notes: Optional[List[str]] = None,
 ) -> Tuple[List[str], str, Tuple[str, ...]]:
     """(imports, field, session_dirs) for `file_path`: imports naming sessions of the file's own
     project (project_sessions.py) give its ROOT directories and the image it builds on, else
     field_for(the server's suggestion); then the server may switch to an up-to-date image that
-    already contains the imported theories (image_select.py)."""
+    already contains the imported theories (image_select.py). `notes` receives the server's warning
+    when the session will load theories of other sessions from source."""
     imports, suggested = await header_fields(client, text, master_dir_of(file_path))
-    if heap_session:  # a heap-pool session has its own image and directories
-        return imports, field_for(suggested), ()
     # what the files imported by path import in turn: their sessions decide the image as well
     try:
         deeper = list(dict.fromkeys(await _sibling_imports(client, imports, set())))
     except Exception:  # noqa: BLE001  (a hint; the file's own imports stand)
         deeper = []
+    group = task_group or Config.DEFAULT_TASK_GROUP
+    if heap_session:  # a heap-pool session has its own image and directories
+        if Config.SELECT_FIELD and imports and notes is not None:
+            await _select(client, imports + deeper, None, (), group, heap_session, notes)
+        return imports, field_for(suggested), ()
     field, dirs = None, ()
     if Config.PROJECT_SESSIONS:
         for at in [file_path] + [i + ".thy" for i in imports if i.startswith("/")]:
@@ -90,8 +95,19 @@ async def file_context(
                 break
     field = field_for(suggested) if field is None else field
     if Config.SELECT_FIELD and imports:
-        try:
-            field = await client.select_field(imports + deeper, field, list(dirs)) or field
-        except Exception as e:  # an older server without the endpoint: keep the field
-            logger.debug("select_field unavailable: %s", e)
+        field = await _select(client, imports + deeper, field, dirs, group, None, notes)
     return imports, field, dirs
+
+
+async def _select(client, imports: List[str], field, dirs, group: str,
+                  heap_session: Optional[str], notes: Optional[List[str]]):
+    """The image the server chooses (`field` when it cannot say); its warning goes to `notes`."""
+    try:
+        sel = await client.select_image(
+            imports, field, list(dirs), task_group=group, heap_session=heap_session)
+    except Exception as e:  # noqa: BLE001  (an older server without the endpoint: keep the field)
+        logger.debug("select_field unavailable: %s", e)
+        return field
+    if notes is not None and sel.get("note"):
+        notes.append(sel["note"])
+    return sel.get("field") or field

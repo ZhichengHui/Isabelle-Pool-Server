@@ -2,7 +2,7 @@
 entry, the lease-free big-step build, and the stateless header parser."""
 import asyncio
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException
 
@@ -12,7 +12,9 @@ from server.app.core.input_guards import validate_import_name
 from server.app.core.logging import get_logger, logging_context
 from server.app.services.import_coverage import as_header_failed, uncovered_imports
 from server.app.services.memory_guard import annotate_report, memory_kind_since, step_limit_s
+from server.app.services.source_checks import after_check
 from server.app.services.theory_parsing import parse_theory_header, suggested_field
+from server.app.services.verdict import ERRORS, of_session
 
 from ..deps import LeasedSession, SessionManagerDep
 from ..memory_hooks import (
@@ -29,12 +31,11 @@ from ..schemas.API_models import (
     CommandRequest,
     CommandResponse,
     CommandStatus,
-    DocumentLoadResponse,
     EnterTheoryRequest,
     ParseTheoryHeaderRequest,
     ParseTheoryHeaderResponse,
 )
-from ..schemas.document_files import DocumentFileLoadRequest
+from ..schemas.document_files import DocumentFileLoadRequest, DocumentVerdictResponse, Verdict
 from ..serializers import parse_command_range, preview
 
 router = APIRouter(tags=["execution"])
@@ -141,7 +142,7 @@ async def verify_chunk(
     )
 
 
-@router.put("/api/v1/sessions/{session_id}/document", response_model=DocumentLoadResponse)
+@router.put("/api/v1/sessions/{session_id}/document", response_model=DocumentVerdictResponse)
 async def load_document(
     request: DocumentFileLoadRequest,
     session: LeasedSession,
@@ -170,6 +171,7 @@ async def load_document(
             **({"master_dir": request.master_dir} if request.master_dir else {}),
             **({"keep_on_timeout": True} if request.keep_on_timeout else {}),
             **({"from_disk": True} if request.from_disk else {}),
+            **({"file_path": request.file_path} if request.file_path else {}),
         ),
         session,
         session_manager,
@@ -185,7 +187,17 @@ async def load_document(
     # in the report with the reason
     cancelled_kind = annotate_report(
         session, (session.last_chunk_report or {}).get("report"), started)
-    return DocumentLoadResponse(
+    hint = None
+    verdict: Dict[str, Any] = {}
+    if request.report and override is None:
+        left = float(request.timeout or 0.0) - (time.time() - started)
+        verdict = await asyncio.to_thread(of_session, session, left)
+        if request.file_path:
+            hint = await asyncio.to_thread(
+                after_check, session, getattr(session_manager, "heap_pool", None), request.file_path)
+    elif request.report:
+        verdict = {"state": ERRORS, "state_detail": error}
+    return DocumentVerdictResponse(
         success=success,
         theory=session.entered_thy,
         output=getattr(result, "output", None),
@@ -196,7 +208,16 @@ async def load_document(
             (session.last_chunk_report or {}).get("report") if request.report else None
         ),
         step_time_limit_s=step_limit_s(),
+        heap_hint=hint,
+        **verdict,
     )
+
+
+@router.get("/api/v1/sessions/{session_id}/verdict", response_model=Verdict)
+async def get_verdict(session: LeasedSession):
+    """The verdict on the session's last ``load_document`` with ``report``, decided anew for the files
+    and the heap as they are now (services/verdict.py)."""
+    return await asyncio.to_thread(of_session, session)
 
 
 @router.get("/api/v1/sessions/{session_id}/last_report")

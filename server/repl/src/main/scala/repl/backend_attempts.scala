@@ -124,7 +124,7 @@ final class Attempt_Run(
   @volatile private var cancelled: Option[String] = None
   private val budget_ms = timeout_s.toLong * 1000L + GRACE_MS
 
-  private def snapshot(): Document.Snapshot = session.await_stable_snapshot().switch(node)
+  private def snapshot(): Document.Snapshot = Stable_Snapshot.await(session).switch(node)
 
   def cancel(reason: String): Int = {
     cancelled = Some(reason)
@@ -275,7 +275,7 @@ final class Attempt_Run(
           "messages" -> messages(command))
     }
     val sorry_lines = prefix.collect {
-      case (command, l, "ok") if command.span.name == "sorry" || command.span.name == "oops" => l
+      case (command, l, "ok") if Proof_Facts.is_unproved(command) => l
     }
     JSON.Format(JSON.Object(
       "fallback" -> null,

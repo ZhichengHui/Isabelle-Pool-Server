@@ -474,6 +474,7 @@ repo_root/
 ├── server/repl/                   # Scala/ML backend with Py4J gateway (Isabelle component)
 │   ├── src/main/scala/repl/       # Core backend
 │   ├── src/ml/REPL.ML             # ML-side Query_Operations (goals/facts/state/sledgehammer) for the overlay queries
+│   ├── src/ml/Unproved.ML         # Query_Operation isabelle_pool_server_unproved (theorems made without a proof)
 │   ├── src/ml/Attempt.ML          # Query_Operation isabelle_pool_server_attempt (multi_attempt candidates)
 │   ├── src/python/                # Python wrappers for gateway
 │   ├── thys/                      # Cached wrapper .thy files
@@ -492,9 +493,12 @@ repo_root/
 │       │   ├── build_verify.py    # Big-step verification
 │       │   ├── threaded_backend.py  # Thread pool for backend ops
 │       │   ├── internal_models.py # Internal domain models
+│       │   ├── verdict.py         # The one decision whether a checked file is `clean` (every tool shows it)
+│       │   ├── heap_changes.py    # Heap sources, ROOT files that changed since a prover started
 │       │   ├── theory_chunks.py   # Command preview helpers
 │       │   ├── theory_parsing.py  # Canonical theory-header parsing (also POST /parse_theory_header)
-│       │   ├── heap_pool.py       # Verified per-project heaps (isabelle build -b)
+│       │   ├── heap_pool.py       # Verified per-project heaps (+ heap_builds.py: background builds, heap_freshness.py, heap_disk.py: disk space)
+│       │   ├── source_checks.py   # Files checked from source again unchanged (hint: heap_hint.py)
 │       │   ├── memory_monitor.py  # cgroup memory admission gate (+ gateway_children_rss for ATP attribution)
 │       │   ├── memory_hooks.py    # run_with_memory_hooks / track_atps around backend calls (api/v1 re-exports)
 │       │   ├── fill_sorries.py    # fill_sorries job: per-session sledgehammer on every sorry, patch, ETA

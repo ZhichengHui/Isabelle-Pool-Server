@@ -126,7 +126,7 @@ def test_rule3_escalate_to_the_user():
     )
     adv = advise(facts, [b], tools=TOOLS, idle_s=120, now=b.last_used_at)
     text = " ".join(adv)
-    assert "stop and tell the user" in text
+    assert "go on with work that needs no prover, and try again later" in text
     assert (
         "2 session(s) of other clients in task group(s) teamB hold ~5500.0 MB" in text
     )
@@ -134,7 +134,7 @@ def test_rule3_escalate_to_the_user():
     assert "cannot free that memory" in text
     # repeated failures escalate even with nothing else going on
     adv2 = advise(_facts(), [], tools=TOOLS, failures=2)
-    assert any("stop and tell the user" in a for a in adv2)
+    assert any("go on with work that needs no prover, and try again later" in a for a in adv2)
     # external pressure escalates
     adv3 = advise(_facts(external_pressure=True), [], tools=TOOLS)
     assert any("outside the prover server" in a for a in adv3)

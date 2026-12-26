@@ -11,6 +11,8 @@ from server.app.core import metrics
 from server.app.core.config import Heap, Server
 from server.app.core.logging import get_logger, logging_context
 
+from server.app.services.heap_advice import own_heap_dirs
+from server.app.services.heap_sources import heap_theories
 from server.app.dependencies import get_session_manager
 from ..deps import (
     HeapPoolDep,
@@ -45,10 +47,7 @@ def _resolve_heap_for_session(heap_pool, task_group: str, heap_session: Optional
     dirs=[root_dir]. HeapPoolError subclasses carry their HTTP status (mapped in
     main.py)."""
     entry = heap_pool.resolve_for_session(task_group, heap_session, project)
-    theories = [
-        f"{entry['session_name']}.{Path(f['path']).stem}"
-        for f in entry.get("theory_files", [])
-    ]
+    theories = [t["theory"] for t in heap_theories(entry["session_name"]) or []]
     dependency_extra = f"{task_group}:{entry['fingerprint']}"
     return theories, entry["session_name"], [entry["root_dir"]], dependency_extra
 
@@ -61,12 +60,17 @@ def _session_inputs(request, heap_pool):
     session_dirs = None
     dependency_extra = None
     if request.heap_session or request.project:
-        heap_theories, field, session_dirs, dependency_extra = _resolve_heap_for_session(
+        of_heap, field, session_dirs, dependency_extra = _resolve_heap_for_session(
             heap_pool, task_group, request.heap_session, request.project
         )
         # exactly the file's own imports, as in a build: a fact of a heap theory that the file does
-        # not import must be undefined here too. Without imports: all theories of the heap.
-        theories = theories or heap_theories
+        # not import must be undefined here too. Without imports: all theories of the heap, except
+        # when the client says "none" (`theories: []`): the file's own header brings them then.
+        if theories is None and "theories" not in getattr(request, "model_fields_set", ()):
+            theories = of_heap
+    elif field and field in own_heap_dirs(heap_pool, task_group):
+        # a heap of the group, named by its image: the same rules as for heap_session
+        _, field, session_dirs, dependency_extra = _resolve_heap_for_session(heap_pool, task_group, field, None)
     extra_dirs = getattr(request, "session_dirs", None)
     if extra_dirs:
         for d in extra_dirs:
@@ -89,7 +93,8 @@ async def create_session(
 ):
     if request is None:
         request = SessionCreateWithDirsRequest()
-    theories, field, task_group, session_dirs, dependency_extra = _session_inputs(request, heap_pool)
+    theories, field, task_group, session_dirs, dependency_extra = await asyncio.to_thread(
+        _session_inputs, request, heap_pool)
 
     with logging_context(field=field or "default"):
         logger.info("creating session theories=%s task_group=%s", theories or [], task_group)
@@ -97,7 +102,7 @@ async def create_session(
             theories=theories, field=field, task_group=task_group,
             session_dirs=session_dirs, dependency_extra=dependency_extra,
         )
-        session.label = request.label
+        session.label, session.session_dirs = request.label, list(session_dirs or [])
 
         logger.info("session created session_id=%s lease_id=%s label=%s task_group=%s", session.session_id, lease_id, request.label, task_group)
         return SessionResponse(
@@ -141,7 +146,8 @@ async def acquire_session(
     session_manager: SessionManagerDep,
     heap_pool: HeapPoolDep,
 ):
-    theories, field, task_group, session_dirs, dependency_extra = _session_inputs(request, heap_pool)
+    theories, field, task_group, session_dirs, dependency_extra = await asyncio.to_thread(
+        _session_inputs, request, heap_pool)
 
     with logging_context(field=field or "default"):
         logger.info(
@@ -161,7 +167,7 @@ async def acquire_session(
         )
         # Label follows the CURRENT holder: applied on every acquire, fresh or
         # reused, so the admin console never shows a stale creator's label.
-        session.label = request.label
+        session.label, session.session_dirs = request.label, list(session_dirs or [])
 
         logger.info(
             "acquire_session result session_id=%s reused=%s lease_id=%s",

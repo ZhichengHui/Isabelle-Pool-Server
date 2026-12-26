@@ -85,7 +85,7 @@ heap_build_seconds = Histogram(
     "isabelle_pool_server_heap_build_seconds",
     "Heap build wall-clock duration",
     ["task_group"],
-    buckets=(5, 15, 30, 60, 120, 300, 600, 1800, 3600),
+    buckets=(5, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400),
 )
 
 

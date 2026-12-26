@@ -39,7 +39,7 @@ class Config:
     # httpx timeout for the underlying client. Longer than every wait the server does inside a
     # request (its session start budget, ISABELLE_TIMEOUT_SESSION_CREATE, is 300 s), so the
     # server's own answer (e.g. session_start_timeout) arrives instead of a client timeout; heap
-    # builds do not count: the server answers 202 at once and builds in the background.
+    # builds do not count: they run in the background and the server answers within 45 s.
     HTTP_TIMEOUT: float = env_float(_P, "HTTP_TIMEOUT", 720.0)
     # The longest a tool call waits for its file to be open and checked (opening.py). After it the
     # call answers `still_opening` with what the file waits for; opening goes on in the background.

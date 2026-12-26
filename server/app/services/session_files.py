@@ -11,7 +11,9 @@ from typing import List, Optional
 
 from server.app.core.config import Timeouts
 from server.app.core.logging import get_logger
+from server.app.errors import SessionError
 
+from .session_reset import reset_for_load
 from .theory_parsing import parse_theory_header
 
 logger = get_logger(__name__)
@@ -85,11 +87,27 @@ class FileSyncMixin:
         self.checkpoints.clear()
         return success, error_message, ""
 
-    def _file_to_sync(self, text: str, thy_name: Optional[str], imports: Optional[List[str]],
-                      report: bool, master_dir: Optional[str], from_disk: bool) -> Optional[str]:
+    def _file_to_sync(self, imports: Optional[List[str]], report: bool, file_path: Optional[str],
+                      from_disk: bool) -> Optional[str]:
         """The file ``load_document`` syncs from disk; None for a load of the text itself."""
-        if not report or imports is not None or not master_dir:
+        if from_disk and not file_path:
+            raise SessionError(error="load_document: from_disk needs file_path, the file to read")
+        if not report or imports is not None or not file_path:
             return None
-        name = thy_name or parse_theory_header(text)[0]
-        path = os.path.join(master_dir, f"{name}.thy")
-        return path if name and (from_disk or path == self._synced_file) else None
+        return file_path if from_disk or file_path == self._synced_file else None
+
+    def _refuse_wrong_name(self, text: str, file_path: Optional[str], timeout: float) -> Optional[str]:
+        """The error for a file whose header names another theory than the file, as in Isabelle:
+        reading ``<name>.thy`` instead would check another file. The session then shows nothing."""
+        name = parse_theory_header(text)[0] if file_path else None
+        own = os.path.splitext(os.path.basename(file_path or ""))[0]
+        if not name or name == own:
+            return None
+        error = (f"The header of {file_path} says `theory {name}`, but the name of the file asks for "
+                 f"`theory {own}`: change the header, or rename the file to {name}.thy. "
+                 "Nothing was checked.")
+        reset_for_load(self, timeout)
+        self._synced_file = self._loaded_text = None
+        self._store_and_interpret_report(
+            json.dumps({"timed_out": False, "success": False, "commands": [], "error": error}), 0.0, time.time())
+        return error

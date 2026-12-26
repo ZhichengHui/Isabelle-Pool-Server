@@ -3,8 +3,8 @@
 `isabelle build` is a launcher script: the work happens in its children (the JVM and one `poly`
 per session). Ending only the launcher (what `proc.kill()` or a timeout of `communicate()` does,
 or nothing at all, as heap_pool did after its 3600 s budget) leaves those running, holding memory
-and the build database lock. Here the build starts in its own session (`start_new_session`), so
-its process group id is its pid and `stop` ends every process of it.
+and the build database lock. Here the build starts in its own session (`start_new_session`), and
+`stop` ends its whole process tree: the provers have process groups of their own.
 
 Every build also runs in its own memory-limited systemd scope when the server found
 `systemd-run --user` usable at start-up (cgroup_scope.build_prefix, efficiency plan D4;
@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import os
-import signal
 from pathlib import Path
 import weakref
 from typing import Callable, List, Optional, Tuple
 
 from server.app.core.config import Heap
 from server.app.services import cgroup_scope
+from server.repl.src.python import process_tree
 
 TERM_GRACE_S = 10.0
 
@@ -56,19 +56,15 @@ async def start(cmd: List[str], log_path: Path, env: Optional[dict] = None) -> a
 
 
 async def stop(proc: asyncio.subprocess.Process, grace_s: float = TERM_GRACE_S) -> None:
-    """End the whole process group of `proc` (SIGTERM, then SIGKILL after `grace_s`)."""
+    """End `proc` and everything it started (SIGTERM, then SIGKILL after `grace_s`). Not only its
+    process group: Isabelle starts each `poly` in a session of its own (`bash_process`)."""
     if proc.returncode is not None:
         return
-    for sig, wait in ((signal.SIGTERM, grace_s), (signal.SIGKILL, grace_s)):
-        try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            await asyncio.wait_for(proc.wait(), wait)
-            return
-        except asyncio.TimeoutError:
-            continue
+    await asyncio.to_thread(process_tree.kill_trees, [proc.pid], grace=grace_s)
+    try:
+        await asyncio.wait_for(proc.wait(), grace_s)  # collects the exit status
+    except asyncio.TimeoutError:
+        pass
 
 
 async def run(cmd: List[str], log_path: Path, timeout_s: Optional[float] = None,
@@ -91,12 +87,13 @@ async def run(cmd: List[str], log_path: Path, timeout_s: Optional[float] = None,
         raise
 
 
-def tail(log_path: Path, n_bytes: int = 4000) -> str:
-    """The end of a build log."""
+def tail(log_path: Path, n_bytes: Optional[int] = 4000) -> str:
+    """The end of a build log (all of it with None)."""
     try:
         with open(log_path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - n_bytes))
+            if n_bytes is not None:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - n_bytes))
             return f.read().decode("utf-8", errors="replace")
     except OSError:
         return ""

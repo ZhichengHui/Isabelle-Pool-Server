@@ -43,7 +43,7 @@ async def isabelle_memory_status() -> str:
     what this MCP holds, what others hold (sessions, task groups, builds,
     external pressure), what kind of process holds it, and advice when memory is tight. Call it after a
     memory_pressure error or a MEMORY REMINDER; if the advice says the memory
-    is held by others, stop and tell the user."""
+    is held by others, go on with work that needs no prover, and try again later."""
     c = await pool.client()
     facts = await c.memory_status()
     pool.registry.merge(facts.get("sessions") or [])

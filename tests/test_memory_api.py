@@ -186,10 +186,17 @@ class _HeapPool:
         self.status = status
         self.built = False
 
-    def get(self, task_group, project):
-        return {"status": self.status} if self.status else None
+    def pending(self, task_group, project, session_name=None):
+        return {"task_group": task_group, "project": project, "session_name": "S", "root_dir": project,
+                "fingerprint": "", "status": self.status} if self.status else None
 
-    async def build(self, *a, **kw):
+    async def wait(self, entry, seconds):
+        return False
+
+    def view(self, entry):
+        return {**entry, "state": entry["status"], "message": "go on waiting"}
+
+    async def start_build(self, *a, **kw):
         self.built = True
         raise AssertionError("build must not run in these tests")
 
@@ -480,7 +487,7 @@ def test_document_load_carries_error_kind(api):
 # ------------------------------------------------------------- heap ordering
 
 
-def test_heap_build_in_progress_beats_memory_gate(api):
+def test_joining_a_running_heap_build_needs_no_memory(api):
     from pathlib import Path
 
     project = str(
@@ -490,7 +497,7 @@ def test_heap_build_in_progress_beats_memory_gate(api):
     resp = client.post(
         "/api/v1/heaps/build", json={"task_group": "alpha", "project": project}
     )
-    assert resp.status_code == 409
+    assert resp.status_code == 200 and resp.json()["state"] == "building"  # joined
 
 
 # ------------------------------------------------------------------- client

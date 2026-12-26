@@ -12,6 +12,7 @@ import asyncio
 import time
 from typing import Any, Awaitable, Callable, Dict, Tuple
 
+from . import check_state
 from .config import Config
 
 SELECT = "choosing the heap image for the file's imports (a check that the image is up to date)"
@@ -49,7 +50,9 @@ def stage(pool: Any, canon: str, text: str) -> None:
 def _answer(pool: Any, canon: str, started: float) -> StillOpening:
     now = time.monotonic()
     what, since = pool._open_stage.get(canon, (START, started))
+    note = pool._open_notes.get(canon)
     return StillOpening({
+        "state": check_state.CHECKING,
         "error": "still_opening",
         "file": canon,
         "waiting_for": what,
@@ -59,6 +62,7 @@ def _answer(pool: Any, canon: str, started: float) -> StillOpening:
             f"The file is not ready after {now - started:.0f} s, so there is no result for it yet "
             "(neither correct nor wrong). It is still being opened in the background: call the tool "
             "again to continue waiting for it; do not close it, that would start it over."),
+        **({"heap_note": note} if note else {}),
     })
 
 
@@ -76,6 +80,7 @@ async def bounded(pool: Any, canon: str, work: Callable[[], Awaitable[Any]]) -> 
         deadline = min(latest, max(deadline, time.monotonic() + one_check()))
     started = time.monotonic()
     pool._open_stage.pop(canon, None)
+    pool._open_notes.pop(canon, None)
     task = asyncio.create_task(work())  # type: ignore[arg-type]
     await _wait(pool, canon, task, started, deadline)
     return task.result()

@@ -222,7 +222,7 @@ Isar command, small-step), `GET state` / `subgoals` / `goals` / `source` / `fact
 `PUT document` (replace the whole theory text, incremental sync), positional queries
 (`command_at_line`, `hover`, `definition`, `sledgehammer_at`). Lease-free:
 `POST /api/v1/sessions/bigstep` (whole-theory `isabelle build`),
-`POST /api/v1/parse_theory_header`, `GET /api/v1/heaps/available`. Browse them at `/docs`.
+`POST /api/v1/parse_theory_header`, `GET /api/v1/heaps/available`, `POST /api/v1/heaps/build` / `cancel` / `delete`. Browse them at `/docs`.
 
 ### 3. The Python client
 
@@ -285,7 +285,7 @@ refused for memory comes back as `{"error": "memory_pressure", "your_sessions": 
 "others": {...}, "advice": [...]}` — release what you hold but do not use
 (`close_theory()`, `isabelle_release_idle()`, `isabelle_close(file, destroy=true)`), retry
 after `retry_after_s`, and when other clients, builds or external pressure hold the memory,
-stop and tell the user. While the server is at `warning` / `critical` every result carries a
+go on with work that needs no prover, and try again later. While the server is at `warning` / `critical` every result carries a
 `memory_reminder`; `memory_status` / `isabelle_memory_status` show who holds what. Rationale:
 [DESIGN_CHOICES.md](docs/DESIGN_CHOICES.md) §1.6 and §2.10.
 

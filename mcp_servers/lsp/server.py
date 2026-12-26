@@ -15,7 +15,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from ..common import ToolNames, dump_json, make_guard
-from . import heap_state, opening
+from . import check_state, heap_state, opening
 from .config import Config
 from .reminders import reminder
 from .pool import LspPool, canonical_path
@@ -30,6 +30,8 @@ Key capabilities:
 - Incremental checking: isabelle_open binds a file once; after an edit, isabelle_diagnostic_messages, \
 isabelle_goal and isabelle_proof_state re-check only from the first changed command on, which is much \
 faster than a batch build of the whole theory.
+- A file is proved only when `state` is `clean` (isabelle_diagnostic_messages); every other state says \
+in state_detail why not and which call helps.
 - Trying proofs without editing the file: isabelle_multi_attempt checks several candidate proofs at \
 one line in parallel in the file's own session (from the proof state at that line, without \
 re-checking the file), each with its own time limit (default: the server's step time limit, else 30 s).
@@ -39,8 +41,14 @@ isabelle_fill_sorries runs it on every sorry of the file in the background.
 then, the result carries still_running with their lines. A file that is not open after \
 {opening.limit():.0f} s is answered with still_opening and what it waits for: call again.
 - Step time limit (when the server has one): a command of the file that runs longer is stopped and \
-reported failed (error_kind step_timeout, with its line); it is not run again until it or the text \
-before it changes. Replace such a step like a failed one.
+reported failed (error_kind step_timeout, with its line). It runs again, up to the limit, after every \
+change of the file: replace such a step at once, like a failed one.
+- Heaps: isabelle_build_heap answers within a minute. While its `state` is `building` or `queued`, go on \
+with other work and call it again later; isabelle_cancel_build stops it. Never build a heap with \
+quick_and_dirty, skip_proofs or a `sorry` in it: no file on it becomes `clean`. When imported files were checked again without \
+a change, heap_note names them and the call that ends it: make that call. isabelle_open with another \
+heap_session moves an open file. isabelle_heap_status shows the size of the heaps and the free disk \
+space; isabelle_delete_heap frees the space of a heap that nothing uses.
 - Inspection: isabelle_query (thm, term, find_theorems, ...), local and global facts, definitions, \
 hover information; checkpoints; memory tools (isabelle_memory_status, isabelle_release_idle).
 - Memory limits: a candidate or command that makes the session's ML heap exceed 75% of its limit is \
@@ -99,19 +107,27 @@ def _answer_opening(fn: _F) -> _F:
             return dump_json(e.info)
         except httpx.TimeoutException as e:  # its own text is empty
             return dump_json({
+                "state": check_state.CHECKING,
                 "error": "server_timeout",
                 "detail": f"The Isabelle Pool Server did not answer a request within "
                           f"{Config.HTTP_TIMEOUT:.0f} s ({type(e).__name__}), so there is no result: "
                           "the server or its gateway hangs or is overloaded. Try again once; if it "
-                          "happens again, tell the user."})
+                          "happens again, go on with work that needs no prover, and try again later."})
 
     return wrapper  # type: ignore[return-value]
+
+
+def _fill_doc(fn: Any) -> None:
+    """What a description says about this configuration: a docstring cannot compute it."""
+    fn.__doc__ = (fn.__doc__ or "").replace("@STATES@", check_state.STATES).replace(
+        "@TASK_GROUP@", repr(Config.DEFAULT_TASK_GROUP))
 
 
 def tool(**kw: Any) -> Callable[[_F], _F]:
     """`@mcp.tool()` + the memory guard (see TOOLS)."""
 
     def deco(fn: _F) -> _F:
+        _fill_doc(fn)
         return mcp.tool(**kw)(_guard(_answer_opening(fn)))  # type: ignore[no-any-return]
 
     return deco
@@ -131,6 +147,7 @@ def synced_tool(**kw):
     i.e. no instructions for the agent — caught by tests/test_mcp_tools_smoke.py.)"""
 
     def deco(fn):
+        _fill_doc(fn)
         fn.__doc__ = (fn.__doc__ or "").rstrip() + " " + _SYNC_NOTE
 
         @functools.wraps(fn)
@@ -142,6 +159,12 @@ def synced_tool(**kw):
         return mcp.tool(**kw)(_guard(_answer_opening(with_running)))
 
     return deco
+
+
+RUNNING_FOR_NOTE = (
+    "running_for_s is the time since the command itself began to run, not the time of the check: "
+    "a small number means that the check ended while a short step was running, not that the step "
+    "is slow. null means that its start is not known.")
 
 
 def _attach_still_running(out: Any, file_path: Any) -> Any:
@@ -182,10 +205,12 @@ def _attach_still_running(out: Any, file_path: Any) -> Any:
             "commands were still running: their results are missing, and the results of other "
             f"commands may be incomplete. The server stops a command that runs longer than {limit:.0f} s "
             "and reports it failed (error_kind step_timeout); check the file again to see whether "
-            "each one finished or was stopped."
+            "each one finished or was stopped. " + RUNNING_FOR_NOTE
         )
         return dump_json(result)
     for cmd in running:
+        if cmd["running_for_s"] is None:
+            continue
         r = reminder(cmd["running_for_s"], f"the command at line {cmd['line']} ({cmd['kind']})")
         if r:
             cmd["reminder"] = r["message"]
@@ -197,8 +222,7 @@ def _attach_still_running(out: Any, file_path: Any) -> Any:
         f"The last check of this file stopped after {Config.LOAD_TIMEOUT:.0f} s because these "
         "commands were still running: their results are missing, and the results of other "
         "commands may be incomplete. A command that runs longer than a check waits is not "
-        "necessarily stuck: running_for_s counts from the start of the first check that "
-        "saw it running (it restarts when the command's line changes), so compare it with the "
+        "necessarily stuck. " + RUNNING_FOR_NOTE + " Compare it with the "
         "time the step may take and check again while it is below. A command that keeps "
         "running (e.g. metis or auto that does not terminate) makes every check of the file "
         "wait this long until it is changed, and every isabelle_query on the file waits for it."
@@ -214,7 +238,9 @@ def _attach_imported_files(result: dict, entries: list) -> None:
         if e.get("errors_total"):
             item["errors_total"] = e["errors_total"]
             item["errors"] = [{k: v for k, v in x.items() if k != "id"} for x in e.get("errors") or []]
-        for key in ("running", "commands_left", "sorry_lines"):
+        if e.get("running"):
+            item["running"] = [{"running_for_s": None, **c} for c in e["running"]]
+        for key in ("commands_left", "sorry_lines"):
             if e.get(key):
                 item[key] = e[key]
         shown.append(item)
@@ -223,6 +249,8 @@ def _attach_imported_files(result: dict, entries: list) -> None:
         result["imported_files_note"] = (
             "Imported files are still being checked. This goes on in the background; the next "
             "check of the file continues from there.")
+        if any(e.get("running") for e in entries):
+            result["imported_files_note"] += " " + RUNNING_FOR_NOTE
 
 
 async def _bound(file_path: str, *how: Any):
@@ -231,11 +259,14 @@ async def _bound(file_path: str, *how: Any):
         pool, canonical_path(file_path), lambda: pool.get_binding(file_path, *how))
 
 
-async def _bound_synced(file_path: str, *how: Any):
-    """get_binding + sync — the preamble of every file-scoped tool, within the same time."""
+async def _bound_synced(file_path: str, *how: Any, brief: bool = False):
+    """get_binding + sync — the preamble of every file-scoped tool, within the same time.
+    `brief`: do not wait again for commands the last check left unfinished (LspPool.sync)."""
 
     async def work():
         binding = await pool.get_binding(file_path, *how)
-        return binding, await pool.sync(binding)
+        if how:  # isabelle_open: a file that is open already moves to the heap it names
+            binding.moved = await heap_state.follow(pool, binding, *how[:2]) or binding.moved
+        return binding, await (pool.sync(binding, brief=True) if brief else pool.sync(binding))
 
     return await opening.bounded(pool, canonical_path(file_path), work)

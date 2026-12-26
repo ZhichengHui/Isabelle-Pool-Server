@@ -45,7 +45,7 @@ object Document_Utils {
    *  for every syntactic or read-what-is-there query (command structure, source,
    *  markup, results already present): those must not block behind a running command. */
   private def node_snapshot(session: Headless.Session, node_name: Document.Node.Name): Document.Snapshot =
-    session.await_stable_snapshot().switch(node_name)
+    Stable_Snapshot.await(session).switch(node_name)
 
   /** Snapshot after waiting — at most `budget_ms` — for EVERY command in the node to be
    *  consolidated. Returns (snapshot, settled). Never unbounded: a still-running command
@@ -256,6 +256,7 @@ object Document_Utils {
    * Returns a JSON string: {"timed_out":bool,"elapsed_ms":int,
    *   "commands":[{"i":int,"line":int (chunk-relative, 1-based),"node_line":int (absolute),
    *                "kind":str,"status":str,
+   *                "running_for_s":number (status "running" with a known start only),
    *                "range":{"start":{"line":int,"col":int},"end":{"line":int,"col":int}},
    *                "messages":[{"sev":"error|warning","text":str}]}]}
    *
@@ -274,7 +275,7 @@ object Document_Utils {
     val start_ms = System.currentTimeMillis()
     val deadline = start_ms + wall_budget_ms
 
-    def snap(): Document.Snapshot = session.await_stable_snapshot().switch(node_name)
+    def snap(): Document.Snapshot = Stable_Snapshot.await(session).switch(node_name)
 
     var snapshot = snap()
     val timed_out =
@@ -355,7 +356,9 @@ object Document_Utils {
             "kind" -> command.span.name,
             "status" -> status,
             "messages" -> message_objs(command)
-          )
+          ) ++
+            (if (status == "running") Running_Clock.json(session, state, version, command)
+             else JSON.Object.empty)
           val obj: JSON.T =
             range_obj(start_offset, command.length) match {
               case Some(range_json) => base_fields + ("range" -> range_json)
@@ -375,8 +378,7 @@ object Document_Utils {
     // is not actually proved, so callers must treat used_sorry=true as "not proved".
     val used_sorry = snapshot.node.commands.exists { command =>
       val start_line = snapshot.node.command_start_line(command).getOrElse(1)
-      start_line >= since_line && !command.is_ignored &&
-        (command.span.name == "sorry" || command.span.name == "oops")
+      start_line >= since_line && Proof_Facts.is_unproved(command)
     }
 
     // Whole-node counterpart of used_sorry (independent of `since_line`, so an incremental
@@ -385,8 +387,7 @@ object Document_Utils {
     // failed, still running or unprocessed. Callers split them by line (prefix vs candidate).
     val sorry_lines: List[Int] =
       snapshot.node.commands.toList.flatMap { command =>
-        if (!command.is_ignored && (command.span.name == "sorry" || command.span.name == "oops") &&
-            command_status_name(command) == "ok")
+        if (Proof_Facts.is_unproved(command) && command_status_name(command) == "ok")
           snapshot.node.command_start_line(command)
         else None
       }.sorted

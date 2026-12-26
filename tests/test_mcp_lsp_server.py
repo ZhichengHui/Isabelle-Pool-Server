@@ -17,6 +17,19 @@ from mcp_servers.lsp.pool import (
 )
 
 
+PROVED = {"commands": 1, "not_ok": [], "ended": True, "without_proof": [], "left_out": [], "changed": [],
+          "unproved": {"total": 0, "theorems": []}}
+SAME = {"changed": [], "rebuilt": False, "unknown": ""}
+
+
+def server_verdict(report, facts=None, heap=None, path="/p/A.thy"):
+    """What the server says about a report (its own code, as in parse_theory_header below)."""
+    from server.app.services.verdict import decide, unfinished
+    state, detail = decide(report, {**PROVED, **(facts or {})}, {**SAME, **(heap or {})}, path)
+    return {"state": state, "state_detail": detail, "waits_for": unfinished(report, path),
+            "heap_changed": (heap or {}).get("changed", [])}
+
+
 class FakeClient:
     """Stub for PoolAsyncClient — records calls, programmable 404s.
 
@@ -120,7 +133,7 @@ class FakeClient:
 
     async def load_document(self, session_id, text, thy_name=None, imports=None,
                             timeout=None, report=False, lease_id=None, master_dir=None,
-                            keep_on_timeout=False):
+                            keep_on_timeout=False, file_path=None):
         if self.fail_next_load_404:
             self.fail_next_load_404 = False
             raise httpx.HTTPStatusError(
@@ -132,9 +145,12 @@ class FakeClient:
                            "master_dir": master_dir,
                            "keep_on_timeout": keep_on_timeout})
         self.dirty.add(session_id)
-        if self.next_reports:
-            return {"success": True, "report": self.next_reports.pop(0)}
-        return {"success": True, "report": {"success": True, "commands": []}}
+        report = self.next_reports.pop(0) if self.next_reports else {"success": True, "commands": []}
+        return {"success": True, "report": report, **server_verdict(report)}
+
+    async def get_verdict(self, session_id, lease_id=None):
+        self.verdicts = getattr(self, "verdicts", 0) + 1
+        return {"state": getattr(self, "verdict_now", "clean"), "waits_for": None, "heap_changed": []}
 
     async def goals_at_line(self, session_id, line, lease_id=None):
         return {"found": True, "goals_after": ["True"]}
@@ -168,6 +184,17 @@ def test_sync_unchanged_file_no_reload(tmp_path):
     assert first is True and second is False
     assert len(pool._client.loads) == 1
     assert pool._client.loads[0]["report"] is True
+    # the text is the same, but the verdict is asked again: something below the file may have changed
+    assert pool._client.verdicts == 1
+    # a file it loads (ML_file) changed: read again on a new session, in the same call
+    pool._client.verdict_now, session = "outdated", pool._bindings[str(f)].session_id
+    assert asyncio.run(pool.sync(pool._bindings[str(f)])) is True
+    assert len(pool._client.loads) == 2 and pool._bindings[str(f)].session_id != session
+    # a changed header: the session has the imports it was started with
+    session = pool._bindings[str(f)].session_id
+    f.write_text(f.read_text().replace("imports Main", "imports Complex_Main"))
+    asyncio.run(pool.sync(pool._bindings[str(f)]))
+    assert pool._bindings[str(f)].session_id != session
 
 
 def test_sync_changed_file_reloads_once(tmp_path):
@@ -582,6 +609,7 @@ def test_multi_attempt_candidate_reports_memory_pressure(tmp_path):
     lsp_app, fake = _lsp_app_with_fake()
     f = tmp_path / "Fan.thy"
     f.write_text("theory Fan imports Main begin\nlemma a: True by simp\nend\n")
+    asyncio.run(lsp_app.isabelle_open(str(f)))
     fake.fail_create_503 = True  # every scratch create is refused
     out = json.loads(
         asyncio.run(
@@ -668,6 +696,7 @@ def test_scratch_sessions_start_on_the_same_image(tmp_path, monkeypatch):
         'theory Primes imports "HOL-Computational_Algebra.Primes" begin\n'
         "lemma a: True by simp\nend\n"
     )
+    asyncio.run(lsp_app.isabelle_open(str(f)))
     asyncio.run(
         lsp_app.isabelle_multi_attempt(
             file_path=str(f), line=2, candidates=["lemma b: True by simp"]
@@ -692,23 +721,22 @@ def _timed_out_report(*running):
     return {"success": False, "timed_out": True, "commands": cmds}
 
 
-def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_path, monkeypatch):
+def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_path):
     f = tmp_path / "T.thy"
     f.write_text("theory T imports Main begin\nlemma t: True by (metis foo)\nend\n")
     pool = _pool_with_fake()
-    clock = [100.0]
-    monkeypatch.setattr("mcp_servers.lsp.pool.time.monotonic", lambda: clock[0])
-    pool._client.next_reports = [_timed_out_report((5, "by")), _timed_out_report((5, "by")),
+    # the server says how long each command itself has run; the length of the check does not count
+    short, unknown = _timed_out_report((5, "by")), _timed_out_report((5, "by"))
+    short["commands"][-1]["running_for_s"] = 0.1
+    pool._client.next_reports = [short, unknown,
                                  {"success": True, "commands": []}]
 
     async def run():
         binding = await pool.get_binding(str(f))
         assert await pool.sync(binding) is True
-        clock[0] = 130.0
         first = pool.running_commands(binding)
         # unchanged file, but the last load timed out: reload instead of the stale report
         assert await pool.sync(binding) is True
-        clock[0] = 160.0
         second = pool.running_commands(binding)
         assert await pool.sync(binding) is True  # still timed out before: reload again
         third = pool.running_commands(binding)
@@ -716,10 +744,10 @@ def test_timed_out_load_lists_running_commands_and_reloads_unchanged_file(tmp_pa
         return first, second, third, binding
 
     first, second, third, binding = asyncio.run(run())
-    assert first == [{"line": 5, "kind": "by", "running_for_s": 30}]
-    # the same command keeps its first-seen time across loads
-    assert second == [{"line": 5, "kind": "by", "running_for_s": 60}]
-    assert third == [] and binding.running_since == {}
+    assert first == [{"line": 5, "kind": "by", "running_for_s": 0.1}]
+    # a server that does not know the start: no number instead of a wrong one
+    assert second == [{"line": 5, "kind": "by", "running_for_s": None}]
+    assert third == []
     assert len(pool._client.loads) == 3
 
 

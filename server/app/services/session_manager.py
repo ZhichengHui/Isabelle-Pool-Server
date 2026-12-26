@@ -5,14 +5,15 @@ import threading
 import uuid
 from collections import OrderedDict
 from typing import List, Optional, Set, Tuple, Union
-
 from server.repl.src.python.repl_backend_gateway import ReplBackendGatewayProcess
 from server.repl.src.python.thy_init import ThyInit
 from server.app.core.config import Memory, Server, Timeouts
 from server.app.core.logging import get_logger, logging_context
 from server.app.core import metrics
-from server.app.errors import GatewayUnavailable, PoolExhausted, SessionBusyError, SessionNotFound, SessionStartError, SessionStartTimeout, raise_if_image_not_current, raise_if_imports_not_finished
+from server.app.errors import GatewayUnavailable, PoolExhausted, SessionBusyError, SessionError, SessionNotFound, SessionStartError, SessionStartTimeout, prover_message, raise_if_image_not_current, raise_if_imports_not_finished
 from server.app.services.backend_reaper import BackendReaperMixin
+from server.app.services.heap_advice import undefined_session_hint
+from server.app.services.heap_changes import outdated
 from server.app.services.memory_monitor import MemoryMonitor
 from server.app.services.fill_sorries import FillJobMixin
 from server.app.services.memory_policy import MemoryPolicyMixin
@@ -20,7 +21,6 @@ from server.app.services.session import SessionStatus, _Isabelle_Session
 from server.app.services.session_memory import MemoryAwareSession
 from server.app.services.sledgehammer_slots import SledgehammerSlots
 from server.app.services.threaded_backend import ThreadedBackend
-
 from pathlib import Path
 from server.app.services.build_verify import BuildVerifier
 from server.app.services.session_manager_helpers import (
@@ -276,7 +276,8 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                 raise_if_image_not_current(e)  # the image must be built first: 409, no stack trace
                 raise_if_imports_not_finished(e)  # 504, names the files and lines
                 logger.exception("failed to create raw backend for session_id=%s", session_id)
-                raise RuntimeError(f"{where}: failed to create raw backend for session {session_id}: {e}") from e
+                raise SessionStartError(prover_message(e) + undefined_session_hint(
+                    str(e), getattr(self, "heap_pool", None), task_group)) from e
 
             try:
                 backend = ThreadedBackend(raw_backend, name=f"isabelle-{session_id.hex[:8]}")
@@ -396,8 +397,8 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
     ) -> _Isabelle_Session:
         try:
             return await self._create_session(theories, field)
-        except PoolExhausted:
-            raise  # preserve 503 mapping (pool full / memory pressure)
+        except SessionError:
+            raise  # keep its HTTP status
         except Exception as e:
             logger.exception("create_session failed")
             raise SessionStartError(f"{self._where('create_session')}: Failed to create session: {e}") from e
@@ -418,8 +419,8 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                 dependency_extra=dependency_extra,
             )
             return session, lease_id
-        except (PoolExhausted, SessionStartTimeout):
-            raise  # keep their HTTP status (503, 504)
+        except SessionError:
+            raise  # keep its HTTP status
         except Exception as e:
             logger.exception("create_leased_session failed")
             raise SessionStartError(f"{self._where('create_leased_session')}: Failed to create leased session: {e}") from e
@@ -440,7 +441,7 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                 continue
             if session.leased:
                 continue
-            if session.dependency_key != target_key:
+            if session.dependency_key != target_key or outdated(session):
                 continue
             if not reuse_dirty and len(session.command_history) > 0:
                 continue

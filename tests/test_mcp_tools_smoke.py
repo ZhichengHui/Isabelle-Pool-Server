@@ -60,6 +60,7 @@ LSP_TOOLS = {
     "isabelle_multi_attempt",
     "isabelle_run_code",
     "isabelle_build_heap",
+    "isabelle_cancel_build", "isabelle_delete_heap",
     "isabelle_heap_status",
     "isabelle_list_sessions",
     "isabelle_memory_status",

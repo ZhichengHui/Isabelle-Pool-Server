@@ -97,6 +97,7 @@ CALLS = [
     ("list_heaps", (), {}, "GET", "/api/v1/heaps"),
     ("list_available_heaps", (), {}, "GET", "/api/v1/heaps/available"),
     ("heap_build", ("g", "/app/x"), {}, "POST", "/api/v1/heaps/build"),
+    ("heap_cancel", ("g", "/app/x"), {}, "POST", "/api/v1/heaps/cancel"),
 ]
 
 

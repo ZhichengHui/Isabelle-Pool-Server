@@ -2,20 +2,19 @@
 ``isabelle build -b``, shareable by every REPL session of the owning task group.
 
 Design (import-sync plan, internal working notes):
-- Registry keyed by ``(task_group, project_dir)``; entries carry session_name,
-  root_dir, fingerprint (sha256 over the ROOT text + sorted theory-file
-  contents), status (building/ready/stale/failed), build_log_tail, built_at,
-  built_by.
+- Registry keyed by ``(task_group, project_dir, session_name)``: one directory can have several
+  heaps, one per session of its ROOT. Entries carry root_dir, fingerprint (over the digests of the
+  built sources), status (queued/building/ready/stale/failed), error, build_log_tail, built_at.
 - One persisted JSON manifest per heap under ``Heap.STATE_DIR``
-  (``<state_dir>/<group>/<project_hash>.json``) recording the ROOT text and the
-  full theory-file list with per-file sha256+mtime; the registry is rebuilt from
-  manifests at startup. A heap left in ``building`` by a crash comes back as
-  ``failed`` (interrupted).
-- ROOT strategy: a user-provided ROOT in the project dir wins (session name
-  parsed from it unless overridden); otherwise a scratch ROOT is generated under
-  ``<state_dir>/_roots/<group>/<project_hash>/``.
-- Static imports: sources are re-hashed at session-creation time; a mismatch
-  flips the entry to ``stale`` and the caller is told to rebuild explicitly.
+  (``<state_dir>/<group>/<project_hash>-<session>.json``); the registry is rebuilt from the
+  manifests at startup. A build cut off by a restart comes back as ``failed`` (interrupted).
+- ROOT strategy: a user-provided ROOT in the project dir wins (its first session unless one is
+  named); otherwise a scratch ROOT is generated under
+  ``<state_dir>/_roots/<group>/<project_hash>-<session>/``.
+- Builds run in the background (heap_builds.py). There is one image file per session name on the
+  server, so a name in use elsewhere is refused.
+- Whether a heap is up to date is decided on every use by comparing the sources recorded in its
+  build database with the files (heap_freshness.py); a stored ``stale`` binds nobody.
 
 NOTE: the HTTP API has no authentication — task groups are namespace isolation
 for workflow organization and accident-proofing, NOT a security boundary.
@@ -29,20 +28,15 @@ executes them as the container user). See ``server.app.core.input_guards``.
 """
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
-import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from server.app.core.config import Heap, Server
-from server.app.core import metrics
-from server.app.services import build_process
 from server.app.core.input_guards import (
     assert_within,
     find_code_execution,
@@ -50,7 +44,24 @@ from server.app.core.input_guards import (
     validate_safe_name,
 )
 from server.app.core.logging import get_logger
-from .heap_sources import hashes, scan_sources, session_files, theory_files
+
+from . import heap_freshness
+from .heap_builds import ACTIVE, FAILED, READY, STALE, Build, HeapBuilds, Key, call, key_of
+from .heap_disk import HeapDisk
+from .heap_errors import (  # noqa: F401  (re-exported)
+    HeapBuildFailed,
+    HeapBuildInProgress,
+    HeapCrossGroup,
+    HeapInUse,
+    HeapNameTaken,
+    HeapNoSpace,
+    HeapNotFound,
+    HeapNotReady,
+    HeapPoolError,
+    HeapRejected,
+)
+from .heap_images import HeapImages
+from .heap_sources import theory_files
 
 logger = get_logger(__name__)
 
@@ -58,48 +69,7 @@ def default_isabelle() -> str:
     """`isabelle` launcher, resolved like the gateway: $ISABELLE_HOME (native) else /opt/isabelle."""
     return str(Path(os.environ.get("ISABELLE_HOME", "/opt/isabelle")) / "bin" / "isabelle")
 
-_STATUS_BUILDING = "building"
-_STATUS_READY = "ready"
-_STATUS_STALE = "stale"
-_STATUS_FAILED = "failed"
-
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-_ROOT_SESSION_RE = re.compile(r"(?m)^\s*session\s+\"?([A-Za-z][A-Za-z0-9_]*)\"?")
-
-
-class HeapPoolError(Exception):
-    """Base error for heap-pool operations."""
-    status_code = 500
-
-
-class HeapNotFound(HeapPoolError):
-    status_code = 404
-
-
-class HeapCrossGroup(HeapPoolError):
-    """The named heap exists, but in another task group (isolation rule)."""
-    status_code = 403
-
-
-class HeapBuildInProgress(HeapPoolError):
-    status_code = 409
-
-
-class HeapNotReady(HeapPoolError):
-    """Entry exists but is building/failed/stale — not usable for sessions."""
-    status_code = 422
-
-
-class HeapBuildFailed(HeapPoolError):
-    status_code = 500
-
-
-class HeapRejected(HeapPoolError):
-    """Input refused by policy: unsafe name, project outside the allowed
-    roots, path escaping its container, or code-executing Isar in the
-    project sources (ISABELLE_ALLOW_ML_COMMANDS=false)."""
-
-    status_code = 422
 
 
 def _project_hash(project: str) -> str:
@@ -113,7 +83,7 @@ def _default_session_name(project: Path) -> str:
     return base
 
 
-class HeapPool:
+class HeapPool(HeapBuilds, HeapImages, HeapDisk):
     """In-memory registry over persisted manifests; see module docstring."""
 
     def __init__(
@@ -126,21 +96,22 @@ class HeapPool:
         self.isabelle = isabelle or default_isabelle()
         # None → Heap.ALLOWED_ROOTS at check time (so env/monkeypatch applies).
         self.allowed_roots: Optional[List[str]] = list(allowed_roots) if allowed_roots else None
-        self._entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        self._locks: Dict[Tuple[str, str], asyncio.Lock] = {}
+        self._entries: Dict[Key, Dict[str, Any]] = {}
+        self._builds: Dict[Key, Build] = {}
         self._home_user: Optional[Any] = None  # None = unresolved; False = unavailable
         self._home: Optional[Any] = None  # same, for ISABELLE_HOME
         self._load_manifests()
 
     # ---------------------------------------------------------- persistence
 
-    def _manifest_path(self, task_group: str, project: str) -> Path:
+    def _manifest_path(self, task_group: str, project: str, session_name: str) -> Path:
         # task_group is a path segment: validate + contain (defense in depth
         # behind the request-model validator — manifests are also loaded from
         # disk, and other callers may bypass the API layer).
         try:
             validate_safe_name(task_group, "task_group")
-            path = self.state_dir / task_group / f"{_project_hash(project)}.json"
+            validate_safe_name(session_name, "session_name")
+            path = self.state_dir / task_group / f"{_project_hash(project)}-{session_name}.json"
             self.state_dir.mkdir(parents=True, exist_ok=True)
             assert_within(path, self.state_dir, "manifest path")
         except ValueError as e:
@@ -177,9 +148,15 @@ class HeapPool:
                 )
 
     def _persist(self, entry: Dict[str, Any]) -> None:
-        path = self._manifest_path(entry["task_group"], entry["project"])
+        path = self._manifest_path(*key_of(entry))
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+        new = path.with_suffix(".new")  # on a full disk the old record stays whole
+        try:
+            new.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+            new.replace(path)
+        except OSError:
+            logger.exception("heap record %s not written", path)
+            new.unlink(missing_ok=True)
 
     def _load_manifests(self) -> None:
         if not self.state_dir.exists():
@@ -187,57 +164,61 @@ class HeapPool:
         for path in sorted(self.state_dir.glob("*/*.json")):
             try:
                 entry = json.loads(path.read_text(encoding="utf-8"))
-                # A heap left in "building" by a crash/restart is interrupted.
-                if entry.get("status") == _STATUS_BUILDING:
-                    entry["status"] = _STATUS_FAILED
-                    entry["build_log_tail"] = (
-                        entry.get("build_log_tail", "")
-                        + "\n[heap_pool] build interrupted by server restart"
-                    ).strip()
-                key = (entry["task_group"], entry["project"])
+                # A build that was queued or running when the server ended is interrupted.
+                if entry.get("status") in ACTIVE:
+                    entry["status"] = FAILED
+                    entry["error"] = "the build was interrupted by a restart of the server"
+                key = key_of(entry)
                 self._entries[key] = entry
+                if path != self._manifest_path(*key):  # named by the directory only, until 2026-12-26
+                    path.rename(self._manifest_path(*key))
             except Exception:
                 logger.exception("ignoring unreadable heap manifest %s", path)
 
     # ---------------------------------------------------------- read access
 
-    def get(self, task_group: str, project: str) -> Optional[Dict[str, Any]]:
-        return self._entries.get((task_group, project))
+    def get(self, task_group: str, project: str,
+            session_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The heap of a directory. One directory can have several, one per session: then the name
+        is needed."""
+        found = [e for (g, p, s), e in self._entries.items()
+                 if (g, p) == (task_group, project) and session_name in (None, s)]
+        if len(found) > 1:
+            names = ", ".join(sorted(e["session_name"] for e in found))
+            raise HeapNotReady(f"directory {project} has several heaps in group {task_group!r}: "
+                               f"{names}; name one of these sessions")
+        return found[0] if found else None
 
     def find_by_session(self, task_group: str, session_name: str) -> Optional[Dict[str, Any]]:
-        matches = [
-            e for (g, _), e in self._entries.items()
-            if g == task_group and e.get("session_name") == session_name
-        ]
-        return matches[0] if len(matches) == 1 else None
-
-    def exists_elsewhere(self, task_group: str, session_name: Optional[str], project: Optional[str]) -> bool:
-        """True if the named heap exists in a DIFFERENT group (403 rule)."""
-        for (g, p), e in self._entries.items():
-            if g == task_group:
-                continue
-            if project is not None and p == project:
-                return True
-            if session_name is not None and e.get("session_name") == session_name:
-                return True
-        return False
+        """The heap of this name; of several (older versions of a directory) the one whose image is
+        on disk."""
+        found = [e for (g, _, s), e in self._entries.items() if (g, s) == (task_group, session_name)]
+        if len(found) > 1:
+            found = [e for e in found if e["status"] in ACTIVE] or [
+                e for e in found if heap_freshness.owns_image(e)] or found
+        if len(found) > 1:
+            raise HeapNotReady(
+                f"group {task_group!r} has several heaps named {session_name} and none of them has "
+                "its image on disk; build the one you want: "
+                + "; ".join(call("isabelle_build_heap", e) for e in found))
+        return found[0] if found else None
 
     def list(self, task_group: Optional[str] = None) -> List[Dict[str, Any]]:
         entries = [
-            e for (g, _), e in self._entries.items()
+            e for (g, _, _), e in self._entries.items()
             if task_group is None or g == task_group
         ]
-        return sorted(entries, key=lambda e: (e["task_group"], e["project"]))
+        return sorted(entries, key=key_of)
 
     def groups(self) -> List[Dict[str, Any]]:
         by_group: Dict[str, List[Dict[str, Any]]] = {}
-        for (g, _), e in self._entries.items():
+        for (g, _, _), e in self._entries.items():
             by_group.setdefault(g, []).append(e)
         return [
             {
                 "task_group": g,
                 "heap_count": len(entries),
-                "ready": sum(1 for e in entries if e.get("status") == _STATUS_READY),
+                "ready": sum(1 for e in entries if e.get("status") == READY),
             }
             for g, entries in sorted(by_group.items())
         ]
@@ -251,170 +232,47 @@ class HeapPool:
         user_root = project / "ROOT"
         if user_root.is_file():
             root_text = user_root.read_text(encoding="utf-8")
-            name = session_name
+            name = session_name or next(iter(heap_freshness.root_entries(root_text)), "")
             if not name:
-                m = _ROOT_SESSION_RE.search(root_text)
-                if not m:
-                    raise HeapPoolError(
-                        f"{user_root}: could not parse session name; pass session_name"
-                    )
-                name = m.group(1)
+                raise HeapPoolError(f"{user_root}: no session in it; pass session_name")
             return str(project), name, root_text
         name = session_name or _default_session_name(project)
         if not _SESSION_NAME_RE.match(name):
-            raise HeapPoolError(f"invalid session name: {name!r}")
+            raise HeapRejected(f"invalid session name: {name!r}")
         theories = [p.stem for p in theory_files(project)]
         if not theories:
-            raise HeapPoolError(f"{project}: no .thy files found")
+            raise HeapNotFound(f"{project}: no .thy files found")
         root_text = (
             f"session {name} = HOL +\n"
             f"  directories \"{project}\"\n"
             f"  theories\n"
             + "".join(f"    {t}\n" for t in theories)
         )
-        root_dir = self.state_dir / "_roots" / task_group / _project_hash(str(project))
+        root_dir = self.state_dir / "_roots" / task_group / f"{_project_hash(str(project))}-{name}"
         return str(root_dir), name, root_text
 
-    def _fingerprint(self, root_text: str, files: List[Dict[str, Any]]) -> str:
-        h = hashlib.sha256()
-        h.update(root_text.encode("utf-8"))
-        for f in files:
-            h.update(f["path"].encode("utf-8"))
-            h.update(f["sha256"].encode("utf-8"))
-        return h.hexdigest()
-
-    async def build(
-        self,
-        task_group: str,
-        project: str,
-        session_name: Optional[str] = None,
-        built_by: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Build (or rebuild) the heap for (task_group, project).
-
-        Raises HeapBuildInProgress (409) if a build for this key is running,
-        HeapBuildFailed on a failed isabelle build (entry recorded as failed).
-        """
+    def _prepare_build(
+        self, task_group: str, project: str, session_name: Optional[str]
+    ) -> Tuple[str, str, str, Dict[str, Optional[str]]]:
+        """Check a build request: (root_dir, session name, ROOT text, digests of the sources)."""
         self._check_inputs(task_group, project, session_name)
-        key = (task_group, project)
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        if lock.locked():
-            raise HeapBuildInProgress(
-                f"build already in progress for {task_group}:{project}"
-            )
-        async with lock:
-            async with build_process.build_slots():
-                return await self._build_locked(task_group, project, session_name, built_by)
-
-    async def _build_locked(
-        self,
-        task_group: str,
-        project: str,
-        session_name: Optional[str],
-        built_by: Optional[str],
-    ) -> Dict[str, Any]:
-        project_path = Path(project)
-        if not project_path.is_dir():
+        path = Path(project)
+        if not path.is_dir():
             raise HeapNotFound(f"project dir not found: {project}")
-        self._scan_for_code_execution(project_path)
-
-        # Rebuild without an explicit session_name keeps the existing entry's
-        # name — re-deriving it from the project dir would rename the heap and
-        # orphan the old sessions' references.
-        if session_name is None:
-            existing = self._entries.get((task_group, project))
-            if existing is not None:
-                session_name = existing.get("session_name")
-
-        root_dir, name, root_text = self._root_and_session(task_group, project_path, session_name)
-        if root_dir != str(project_path):
-            # scratch ROOT: place it in the state dir
-            scratch = Path(root_dir)
-            scratch.mkdir(parents=True, exist_ok=True)
-            (scratch / "ROOT").write_text(root_text, encoding="utf-8")
-
-        files = scan_sources(project_path)
-        fingerprint = self._fingerprint(root_text, files)
-
-        entry: Dict[str, Any] = {
-            "task_group": task_group,
-            "project": project,
-            "session_name": name,
-            "root_dir": root_dir,
-            "root_text": root_text,
-            "theory_files": files,
-            "fingerprint": fingerprint,
-            "status": _STATUS_BUILDING,
-            "build_log_tail": "",
-            "built_at": None,
-            "built_by": built_by,
-        }
-        self._entries[(task_group, project)] = entry
-        self._persist(entry)
-
-        logger.info("heap build started group=%s project=%s session=%s", task_group, project, name)
-        started = time.time()
-        try:
-            # A process group ended as a whole on timeout (build_process.py): the timeout used to
-            # mark the entry failed and leave `isabelle build` and its poly processes running.
-            log_path = self.state_dir / "_logs" / f"{task_group}-{name}.log"
-            log_path.unlink(missing_ok=True)
-            rc, timed_out = await build_process.run(
-                [self.isabelle, "build", "-b", "-d", root_dir, name], log_path,
-                timeout_s=Heap.BUILD_TIMEOUT_S)
-            log = build_process.tail(log_path)
-            if timed_out:
-                log += f"\nisabelle build timed out after {Heap.BUILD_TIMEOUT_S}s and was stopped"
-            ok = rc == 0 and not timed_out
-        except Exception as e:
-            ok = False
-            log = f"failed to run isabelle build: {e}"
-
-        if ok:
-            now = {f["path"]: f["sha256"] for f in files}
-            own = session_files(name, project_path, files)
-            # a file that changed during the build keeps the hash from before: the heap is stale then
-            entry["theory_files"] = [{**f, "sha256": now.get(f["path"], f["sha256"])} for f in own]
-            entry["fingerprint"] = self._fingerprint(root_text, entry["theory_files"])
-        entry["build_log_tail"] = log[-4000:]
-        entry["built_at"] = time.time() if ok else None
-        entry["status"] = _STATUS_READY if ok else _STATUS_FAILED
-        self._persist(entry)
-        elapsed = time.time() - started
-        metrics.heap_build_seconds.labels(task_group).observe(elapsed)
-        logger.info(
-            "heap build %s group=%s project=%s session=%s elapsed=%.1fs",
-            entry["status"], task_group, project, name, elapsed,
-        )
-        if not ok:
-            raise HeapBuildFailed(
-                f"isabelle build failed for {task_group}:{project} "
-                f"(session {name}): {entry['build_log_tail'][-1000:]}"
-            )
-        return entry
-
-    # ---------------------------------------------------------- staleness
-
-    def check_stale(self, entry: Dict[str, Any]) -> bool:
-        """Re-hash the project sources and compare with the build fingerprint.
-        Only meaningful for a ``ready`` entry; a mismatch flips it to ``stale``
-        (persisted) and returns True."""
-        if entry.get("status") != _STATUS_READY:
-            return False
-        project_path = Path(entry["project"])
-        try:
-            root = project_path / "ROOT"
-            text = root.read_text(encoding="utf-8") if root.is_file() else entry["root_text"]
-            current = self._fingerprint(text, hashes([Path(f["path"]) for f in entry["theory_files"]]))
-        except OSError:
-            current = "<unreadable>"
-        if current != entry["fingerprint"]:
-            entry["status"] = _STATUS_STALE
-            self._persist(entry)
-            logger.info("heap marked stale group=%s project=%s",
-                        entry["task_group"], entry["project"])
-            return True
-        return False
+        self._scan_for_code_execution(path)
+        if session_name is None:  # the only heap of this directory keeps its name
+            names = [s for (g, p, s) in list(self._entries) if (g, p) == (task_group, project)]
+            session_name = names[0] if len(names) == 1 else None
+        root_dir, name, root_text = self._root_and_session(task_group, path, session_name)
+        if root_dir != project:  # a ROOT of ours: in the state dir
+            Path(root_dir).mkdir(parents=True, exist_ok=True)
+            root = Path(root_dir) / "ROOT"
+            if not root.is_file() or root.read_text(encoding="utf-8") != root_text:
+                # never half written: a running build of this heap may read it now
+                new = root.with_name(f"ROOT.{uuid.uuid4().hex}")
+                new.write_text(root_text, encoding="utf-8")
+                new.replace(root)
+        return root_dir, name, root_text, heap_freshness.snapshot(path)
 
     # ---------------------------------------------------------- session gate
 
@@ -431,227 +289,86 @@ class HeapPool:
         """
         entry = None
         if project is not None:
-            entry = self.get(task_group, project)
+            entry = self.get(task_group, project, heap_session)
         if entry is None and heap_session is not None:
             entry = self.find_by_session(task_group, heap_session)
         if entry is None:
-            if self.exists_elsewhere(task_group, heap_session, project):
-                raise HeapCrossGroup(
-                    f"heap {heap_session or project} belongs to another task group; "
-                    f"sessions may only use their own group's heaps"
-                )
-            raise HeapNotFound(
-                f"no heap for group {task_group!r} "
-                f"(heap_session={heap_session!r}, project={project!r}); "
-                f"build it first with POST /api/v1/heaps/build"
-            )
-        status = entry.get("status")
-        if status == _STATUS_BUILDING:
-            raise HeapNotReady(f"heap {entry['session_name']} is still building")
-        if status == _STATUS_FAILED:
-            raise HeapNotReady(
-                f"heap {entry['session_name']} failed to build: "
-                f"{entry.get('build_log_tail', '')[-500:]}"
-            )
-        if status == _STATUS_STALE or self.check_stale(entry):
-            raise HeapNotReady(
-                f"heap {entry['session_name']} is stale (sources changed since build); "
-                f"rebuild with POST /api/v1/heaps/build "
-                f"{{task_group={task_group!r}, project={entry['project']!r}}}"
-            )
+            raise self._no_heap(task_group, heap_session, project)
+        name, status = entry["session_name"], entry["status"]
+        head = f"heap {name} of group {task_group!r} (directory {entry['project']})"
+        if status in ACTIVE:
+            raise HeapNotReady(f"{head} is {status}. {self.view(entry)['message']}")
+        if status == FAILED:
+            raise HeapNotReady(f"{head} failed to build. Repair it, then call "
+                               f"{call('isabelle_build_heap', entry)}. The errors:\n"
+                               f"{(entry.get('error') or entry.get('build_log_tail') or '')[:4000]}")
+        reason = heap_freshness.check(entry)
+        entry["status"] = STALE if reason else READY
+        if reason:
+            raise HeapNotReady(f"{head} is stale: {reason}. Undo the change, or build the heap again: "
+                               f"{call('isabelle_build_heap', entry)}")
         return entry
 
-    # ----------------------------------------------------- available images
-
-    def delete_heap_image(self, session: str, platform: Optional[str] = None) -> Dict[str, Any]:
-        """Delete a base heap image from the USER heaps dir (admin action).
-
-        Hard boundary: only ISABELLE_HOME_USER is ever touched — distribution
-        images (/opt/isabelle, e.g. HOL/Pure) can never be deleted through
-        this path. Matching build logs are removed too. Live sessions that
-        already loaded the image are unaffected (their heap is in memory).
-
-        Returns {"deleted", "platform", "freed_mb"}; raises HeapNotFound.
-        """
-        try:
-            validate_safe_name(session, "session")
-            if platform is not None:
-                validate_safe_name(platform, "platform")
-        except ValueError as e:
-            raise HeapRejected(str(e)) from e
-        if session == "log" or platform == "log":
-            raise HeapRejected("'log' is not a heap image")
-        home = self._isabelle_home_user()
-        if home is None:
-            raise HeapNotFound("ISABELLE_HOME_USER unavailable")
-        heaps = home / "heaps"
-        patterns = [f"{platform}/{session}"] if platform else [f"*/{session}"]
-        freed = 0
-        hit_platform: Optional[str] = None
-        for pattern in patterns:
-            for img in heaps.glob(pattern):
-                if not (img.is_file() or img.is_dir()):
-                    continue
-                # Containment: the image must be exactly heaps/<platform>/<session>.
-                try:
-                    assert_within(img, heaps, "heap image")
-                except ValueError as e:
-                    raise HeapRejected(str(e)) from e
-                if img.parent.parent.resolve() != heaps.resolve():
-                    continue
-                hit_platform = img.parent.name
-                if img.is_dir():
-                    freed += sum(f.stat().st_size for f in img.rglob("*") if f.is_file())
-                    shutil.rmtree(img, ignore_errors=True)
-                else:
-                    freed += img.stat().st_size
-                    img.unlink(missing_ok=True)
-                for logf in heaps.glob(f"{img.parent.name}/log/{session}.*"):
-                    logf.unlink(missing_ok=True)
-        if hit_platform is None:
-            raise HeapNotFound(f"no user heap image for session {session!r}")
-        logger.info("deleted user heap image %s (%s), freed %.1f MB",
-                    session, hit_platform, freed / (1024 * 1024))
-        return {
-            "deleted": session,
-            "platform": hit_platform,
-            "freed_mb": round(freed / (1024 * 1024), 1),
-        }
+    def _no_heap(self, task_group: str, heap_session: Optional[str],
+                 project: Optional[str]) -> HeapPoolError:
+        """What a caller needs to know when its group has no such heap."""
+        default = (" (the group used when no task_group is given)"
+                   if task_group == Heap.DEFAULT_TASK_GROUP else "")
+        elsewhere = [e for (g, p, s), e in self._entries.items() if g != task_group
+                     and (s == heap_session if heap_session is not None else p == project)]
+        if elsewhere:
+            return HeapCrossGroup(
+                f"heap {heap_session or project} belongs to another task group, not to "
+                f"{task_group!r}{default}. Open the file with "
+                + " or ".join(f"task_group={e['task_group']!r}, heap_session={e['session_name']!r} "
+                              f"(built from {e['project']})" for e in elsewhere[:5]))
+        own = ", ".join(f"{s} (directory {p})" for (g, p, s) in sorted(self._entries) if g == task_group)
+        return HeapNotFound(
+            f"no heap for group {task_group!r}{default} with heap_session={heap_session!r}, "
+            f"project={project!r}. Heaps of this group: {own or 'none'}. Build it first: "
+            f"isabelle_build_heap(task_group={task_group!r}, project={project or '<directory of its theories>'!r}"
+            + (f", session_name={heap_session!r})" if heap_session else ")"))
 
     # ---------------------------------------------------------- deletion
 
-    def _isabelle_home_user(self) -> Optional[Path]:
-        """ISABELLE_HOME_USER (e.g. /root/.isabelle/Isabelle2026), resolved
-        lazily via `isabelle getenv` and cached. None on failure (GC skipped)."""
-        if self._home_user is None:
-            try:
-                out = subprocess.run(
-                    [self.isabelle, "getenv", "-b", "ISABELLE_HOME_USER"],
-                    capture_output=True, text=True, timeout=30,
-                )
-                value = out.stdout.strip()
-                self._home_user = Path(value) if value else False
-            except Exception:
-                logger.exception("failed to resolve ISABELLE_HOME_USER; heap image GC disabled")
-                self._home_user = False
-        return self._home_user or None
-
-    def _isabelle_home(self) -> Optional[Path]:
-        """ISABELLE_HOME (the distribution root), same lazy resolution."""
-        if self._home is None:
-            try:
-                out = subprocess.run(
-                    [self.isabelle, "getenv", "-b", "ISABELLE_HOME"],
-                    capture_output=True, text=True, timeout=30,
-                )
-                value = out.stdout.strip()
-                self._home = Path(value) if value else False
-            except Exception:
-                logger.exception("failed to resolve ISABELLE_HOME; distribution heaps hidden")
-                self._home = False
-        return self._home or None
-
-    # ----------------------------------------------------- available images
-
-    def list_available_heaps(self) -> List[Dict[str, Any]]:
-        """Every heap image on disk, for the admin surface.
-
-        Base session images (user-built, e.g. HOL-Analysis, and distribution
-        ones) live as single files at ``<home>/heaps/<platform>/<session>``;
-        pool-built images live in the same layout and are tagged ``pool`` via
-        the registry so the admin can tell them apart. A session present in
-        both homes is listed per location (Isabelle's resolution order is
-        user home first).
-        """
-        pool_sessions = {e.get("session_name") for e in self._entries.values()}
-        found: List[Dict[str, Any]] = []
-        for home, origin in (
-            (self._isabelle_home_user(), "user"),
-            (self._isabelle_home(), "distribution"),
-        ):
-            if home is None:
-                continue
-            heaps = home / "heaps"
-            if not heaps.is_dir():
-                continue
-            for platform_dir in sorted(heaps.iterdir()):
-                if not platform_dir.is_dir() or platform_dir.name == "log":
-                    continue
-                for img in sorted(platform_dir.iterdir()):
-                    if img.name == "log":
-                        continue
-                    if img.is_file():
-                        size = img.stat().st_size
-                    elif img.is_dir():
-                        size = sum(
-                            f.stat().st_size for f in img.rglob("*") if f.is_file()
-                        )
-                    else:
-                        continue
-                    session = img.name
-                    found.append(
-                        {
-                            "session": session,
-                            "platform": platform_dir.name,
-                            "size_mb": round(size / (1024 * 1024), 1),
-                            "modified": time.strftime(
-                                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(img.stat().st_mtime)
-                            ),
-                            "origin": "pool" if session in pool_sessions else origin,
-                            "path": str(img),
-                        }
-                    )
-        return found
-
-    def _gc_heap_image(self, session_name: str) -> None:
-        """Remove the on-disk heap image + build logs for session_name, but only
-        when no remaining pool entry references it (two groups can share a
-        session name). Distribution/session heaps (HOL etc.) are never matched
-        because they are never pool entries."""
-        if not Heap.GC_IMAGES:
-            return
-        if any(e.get("session_name") == session_name for e in self._entries.values()):
-            logger.info("heap image %s still referenced by another entry — kept", session_name)
-            return
-        home = self._isabelle_home_user()
-        if home is None:
-            return
-        heaps = home / "heaps"
-        for img in heaps.glob(f"*/{session_name}"):
-            # Poly/ML heap images are single FILES at heaps/<platform>/<session>
-            # (older layouts may use a directory — handle both).
-            if img.is_dir():
-                shutil.rmtree(img, ignore_errors=True)
-                logger.info("GC'd heap image dir %s", img)
-            elif img.is_file():
-                img.unlink(missing_ok=True)
-                logger.info("GC'd heap image %s", img)
-        for logf in heaps.glob(f"*/log/{session_name}.*"):
-            logf.unlink(missing_ok=True)
-
-    def delete(self, task_group: str, project: str) -> bool:
-        key = (task_group, project)
+    def _drop(self, key: Key) -> Optional[Dict[str, Any]]:
+        """Forget a heap: its record, its manifest and the ROOT the server wrote for it."""
         entry = self._entries.pop(key, None)
+        self._builds.pop(key, None)
         if entry is None:
-            return False
+            return None
         try:
-            self._manifest_path(task_group, project).unlink(missing_ok=True)
-        except OSError:
-            logger.exception("failed to delete manifest for %s:%s", task_group, project)
-        root_dir = Path(entry.get("root_dir", ""))
-        if root_dir != Path(project) and root_dir.is_dir():
-            try:
+            self._manifest_path(*key).unlink(missing_ok=True)
+            root_dir = Path(entry.get("root_dir", ""))
+            if root_dir != Path(entry["project"]) and root_dir.is_dir():
                 (root_dir / "ROOT").unlink(missing_ok=True)
                 root_dir.rmdir()
-            except OSError:
-                logger.exception("failed to remove scratch ROOT %s", root_dir)
-        self._gc_heap_image(entry.get("session_name", ""))
+        except OSError:
+            logger.exception("failed to remove the files of heap record %s", key)
+        return entry
+
+    def delete(self, task_group: str, project: str, session_name: Optional[str] = None) -> bool:
+        entry = self.get(task_group, project, session_name)
+        if entry is None:
+            return False
+        self._refuse_active(entry)
+        self._drop(key_of(entry))
+        if Heap.GC_IMAGES:
+            self._delete_files(entry)
         return True
 
     def delete_group(self, task_group: str) -> int:
         """Delete all of a group's heap records. Live sessions keep their loaded
         heaps; new creation against the group is blocked (entries are gone)."""
-        projects = [p for (g, p) in list(self._entries) if g == task_group]
-        for p in projects:
-            self.delete(task_group, p)
-        return len(projects)
+        entries = [e for (g, _, _), e in list(self._entries.items()) if g == task_group]
+        for e in entries:
+            self._refuse_active(e)
+        for e in entries:
+            self.delete(*key_of(e))
+        return len(entries)
+
+    @staticmethod
+    def _refuse_active(entry: Dict[str, Any]) -> None:
+        if entry["status"] in ACTIVE:
+            raise HeapBuildInProgress(f"a build is {entry['status']}, stop it first: "
+                                      f"{call('isabelle_cancel_build', entry)}")

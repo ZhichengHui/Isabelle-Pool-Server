@@ -45,9 +45,9 @@ def project(tmp_path, monkeypatch):
 
 def test_an_edit_in_any_layer_is_found_and_undoing_it_clears_it(project):
     _, a, b, base = project
-    assert heap_changes.changes(base) == {"changed": [], "rebuilt": False}
+    assert heap_changes.changes(base) == {"changed": [], "rebuilt": False, "unknown": ""}
     a.write_text("a2 longer")
-    assert heap_changes.changes(base) == {"changed": [{"file": str(a), "session": "Low"}], "rebuilt": False}
+    assert heap_changes.changes(base) == {"changed": [{"file": str(a), "session": "Low"}], "rebuilt": False, "unknown": ""}
     a.write_text("a1")
     assert heap_changes.changes(base)["changed"] == []
     b.unlink()
@@ -64,7 +64,8 @@ def test_a_rebuild_is_seen_and_the_running_prover_stays_outdated(project):
 
 def test_a_session_without_a_record_has_no_changes():
     assert heap_changes.take_start("unknown") is None
-    assert heap_changes.changes(None) == {"changed": [], "rebuilt": False}
+    state = heap_changes.changes(None)
+    assert (state["changed"], state["rebuilt"]) == ([], False) and state["unknown"]  # so: never clean
 
 
 def _pool(monkeypatch, states):
@@ -99,15 +100,19 @@ CHANGED = [{"file": "/p/A.thy", "session": "Low"}]
 def test_the_result_names_the_file_until_the_heap_is_rebuilt(monkeypatch):
     states = {"old": {"changed": CHANGED, "rebuilt": False}}
     pool, log = _pool(monkeypatch, states)
-    b = FileBinding("/p/X.thy", "old", "l", "g", "Top", cached_text="t")
+    b = FileBinding("/p/X.thy", "old", "l", "g", "Top", cached_text="t", verdict={"heap_changed": CHANGED})
     asyncio.run(heap_state.refresh(pool, b))
+    pool._note_verdict(b)
     result = {}
     heap_state.attach(result, b.heap_outdated)
     assert result["heap_outdated"]["files"] == ["/p/A.thy"] and "NOT in effect" in result["heap_outdated"]["note"]
     assert b.session_id == "old" and log == []
     states["old"]["rebuilt"] = True
     asyncio.run(heap_state.refresh(pool, b))
-    assert (b.session_id, b.heap_outdated, b.cached_text) == ("new", None, None)
+    assert (b.session_id, b.cached_text) == ("new", None)
+    b.verdict = {"heap_changed": []}  # of the check on the new session
+    pool._note_verdict(b)
+    assert b.heap_outdated is None
     assert log == ["created", "closed old"]
 
 

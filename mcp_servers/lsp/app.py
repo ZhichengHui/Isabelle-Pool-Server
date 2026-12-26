@@ -27,6 +27,7 @@ from .scratch_names import rename_header, scratch_name
 from .pool import field_for, header_fields, header_text
 
 from .attempt_tools import isabelle_multi_attempt  # noqa: F401  (registers it on `mcp`)
+from . import check_state
 from . import fill_tools  # noqa: F401  (registers the fill_sorries tools on `mcp`)
 from . import memory_tools  # noqa: F401  (registers the memory tools on `mcp`)
 from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound, _bound_synced, mcp, pool, synced_tool, tool  # noqa: F401
@@ -34,6 +35,8 @@ from .server import ALWAYS_LOAD, TOOLS, _attach_still_running, _bound, _bound_sy
 
 # isabelle_sledgehammer: the provers' time limit is capped here (plan C2).
 SLEDGEHAMMER_MAX_S = 120
+# isabelle_query: the largest time limit of one query (below Config.HTTP_TIMEOUT).
+QUERY_MAX_S = 600.0
 
 
 # ------------------------------------------------------------------ lifecycle
@@ -47,19 +50,24 @@ async def isabelle_open(
     """Bind a .thy file to a proof session (auto-created on first tool use with
     defaults — call explicitly to choose a task group / heap).
 
-    task_group: heap-pool group (default 'default'). heap_session: name of a
+    task_group: heap-pool group (default @TASK_GROUP@). heap_session: name of a
     READY heap (build one first with isabelle_build_heap) whose theories the
     file imports qualified (e.g. `imports "MySession.Bar"`). The file is synced
-    immediately; the response carries the initial report summary.
+    immediately; the response carries the initial report summary. On a file that
+    is open already, another task_group or heap_session moves it to a new session
+    there (`moved` says so); without them it stays on the heap it has (to leave
+    the heap: isabelle_close, then open it without heap_session).
     """
     binding, reloaded = await _bound_synced(file_path, task_group, heap_session, label)
     rep = binding.last_report or {}
+    moved, binding.moved = binding.moved, None
     return _attach_still_running(_j({
+        **({"moved": moved} if moved else {}),
+        **check_state.summary(binding.verdict),
         "opened": binding.file_path,
         "task_group": binding.task_group,
         "heap_session": binding.heap_session,
         "synced": reloaded,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "commands": len(rep.get("commands", []) or []),
         "error": rep.get("error"),
@@ -81,13 +89,13 @@ async def isabelle_close(file_path: str, destroy: bool = False) -> str:
 @tool()
 async def isabelle_sync(file_path: str) -> str:
     """Force a disk → session re-sync check. Normally implicit: every file-scoped
-    tool syncs before answering. Returns whether a reload happened and the
-    resulting report summary."""
+    tool syncs before answering. Returns the `state` of the file (as
+    isabelle_diagnostic_messages) and whether a reload happened."""
     binding, reloaded = await _bound_synced(file_path)
     rep = binding.last_report or {}
     return _attach_still_running(_j({
+        **check_state.summary(binding.verdict),
         "synced": reloaded,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "error": rep.get("error"),
         "stuck_line": rep.get("timed_out") and rep.get("commands") and
@@ -113,10 +121,11 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
 
     severity: 'error' | 'warning' | None (both).
 
-    used_sorry is true iff a `sorry` (or `oops`) command of the file was executed — it
-    covers the whole file, also when the last edit re-checked only the end of it. `success`
-    also needs every theory imported from source to be free of errors; `imported_files` lists
-    those with errors, unfinished commands or a `sorry` (severity does not filter it). A
+    Read `state` first. @STATES@
+
+    A file is proved only when `state` is `clean` (`success` says the same). used_sorry is true iff
+    a `sorry` or `oops` of the file was executed; `imported_files` lists the theories imported from
+    source with errors, unfinished commands or a `sorry` (severity does not filter it). A
     `sorry` in a comment, or in a proof that was not reached, does not count. Automation
     that emits long warnings (such as `crush_base`) makes the full list long: pass
     severity='error' to read only the errors.
@@ -145,8 +154,8 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
                 "text": msg.get("text"),
             })
     result: Dict[str, Any] = {
+        **check_state.summary(binding.verdict),
         "messages": out,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "used_sorry": _file_used_sorry(rep),
     }
@@ -212,9 +221,9 @@ async def isabelle_source(file_path: str) -> str:
 
 
 @synced_tool()
-async def isabelle_query(file_path: str, command: str) -> str:
-    """Run ONE read-only Isabelle query command against the file's synced state
-    and return its output. Allowed command families (enforced server-side):
+async def isabelle_query(file_path: str, query: str, timeout_s: float = 60) -> str:
+    """Run `query`, ONE read-only Isabelle command (for example `find_theorems "rev (rev _)"`),
+    against the file's synced state and return its output. Allowed command families (enforced server-side):
     thm / term / prop / typ / prf / full_prf, find_theorems / find_consts /
     find_*, and any print_* inspector (print_theorems, print_facts,
     print_statement, print_simpset, ...), plus any command the server's operator
@@ -231,12 +240,22 @@ async def isabelle_query(file_path: str, command: str) -> str:
     outside the query, so name its facts and constants as the theory knows them, qualified
     by the locale or named context (`thm my_locale.my_def`, `thm_oracles my_locale.my_lemma`;
     the short name gives `Undefined fact`); a block still open at the end of the file is
-    inside it. While a command of the file is still running (`still_running`), the
-    query waits for it; with a server step time limit, at most until the server stops it.
+    inside it. While commands of the file are not finished, or wait for a file it imports, the
+    query is not run: the answer (error `not_finished`) names them. `timeout_s` is the time limit of
+    the query itself (seconds, default 60, at most 600).
     """
-    binding, _ = await _bound_synced(file_path)
+    binding, _ = await _bound_synced(file_path, brief=True)
+    waiting = check_state.blocks_queries(binding)
+    if waiting:
+        return _j({"success": False, "error": "not_finished", "output": None,
+                   "detail": "The query was not run, because it runs after everything the file contains "
+                             f"and imports, and that is not finished: {waiting}. Wait for it with "
+                             "isabelle_diagnostic_messages, or change the command that does not end; "
+                             "then ask again."})
+    limit = max(1.0, min(float(timeout_s), QUERY_MAX_S))
     return _j(await pool.call(
-        binding, lambda c, sid: c.diagnostic(sid, command, lease_id=binding.lease_id)))
+        binding,
+        lambda c, sid: c.diagnostic(sid, query, timeout=limit, lease_id=binding.lease_id)))
 
 
 @synced_tool()
@@ -346,13 +365,15 @@ async def isabelle_history(file_path: str) -> str:
         binding, lambda c, sid: c.get_history(sid, lease_id=binding.lease_id)))
 
 
-@tool()
+@synced_tool()
 async def isabelle_last_report(file_path: str) -> str:
-    """The retained report of the most recent sync/verification of this file
-    (per-command status with ranges). """
-    binding = await _bound(file_path)
-    return _j(await pool.call(
-        binding, lambda c, sid: c.get_last_report(sid, lease_id=binding.lease_id)))
+    """The `state` of the file (as isabelle_diagnostic_messages) and the report
+    behind it: every command with its status and range. """
+    binding, _ = await _bound_synced(file_path)
+    kept = await pool.call(
+        binding, lambda c, sid: c.get_last_report(sid, lease_id=binding.lease_id))
+    state = check_state.summary(binding.verdict)
+    return _j({**state, **kept, "report": {**(kept.get("report") or {}), "success": state["success"]}})
 
 
 # ------------------------------------------------------------ scratch execution
@@ -368,7 +389,9 @@ async def isabelle_run_code(
     any file session). A chunk starting with `theory` is treated as a full .thy
     source; anything else runs as the body of a scratch theory importing
     `imports` (default ["Main"]). heap_session runs it in that heap's import
-    context. Returns {success, output, error, failed commands}."""
+    context. Returns {state, success, output, error, failed commands}: `state` as
+    isabelle_diagnostic_messages gives it, `clean` only when nothing below the
+    snippet was made without a proof. A full source must end with `end`."""
     c = await pool.client()
     if imports:
         # An explicit list goes through the same server parse as a header, so
@@ -398,7 +421,7 @@ async def isabelle_run_code(
             if cmd.get("status") in ("failed", "running")
         ]
         out = {
-            "success": result.get("success"),
+            **check_state.summary(result),
             "output": result.get("output"),
             "error": result.get("error"),
             "proof_open": rep.get("proof_open"),
@@ -425,17 +448,9 @@ async def isabelle_run_code(
 # ------------------------------------------------------------------ heap tools
 
 
-@tool()
-async def isabelle_build_heap(
-    task_group: str, project: str, session_name: Optional[str] = None,
-) -> str:
-    """Build (or rebuild) the verified heap for a project dir (its top-level
-    .thy files) under a task group — `isabelle build -b`; build passing IS the
-    verification gate. Long-running. Then open files with
-    isabelle_open(file_path, task_group=..., heap_session=<name>)."""
-    c = await pool.client()
+async def _heap_call(request) -> str:
     try:
-        return _j(await c.heap_build(task_group, project, session_name=session_name))
+        return _j(await request)
     except Exception as e:  # noqa: BLE001
         status = getattr(getattr(e, "response", None), "status_code", None)
         detail = ""
@@ -443,20 +458,74 @@ async def isabelle_build_heap(
             detail = e.response.json().get("detail", "")  # type: ignore[union-attr]
         except Exception:
             detail = str(e)
-        return _j({"error": detail, "status_code": status})
+        return _j({"error": detail or type(e).__name__, "status_code": status})
 
 
 @tool()
-async def isabelle_heap_status(task_group: Optional[str] = None, project: Optional[str] = None) -> str:
-    """Heap status. With project (+task_group): the full manifest (theory
-    files with sha256/mtime, ROOT text, fingerprint, status, build log tail).
+async def isabelle_build_heap(
+    task_group: str, project: str, session_name: Optional[str] = None, replace: bool = False,
+) -> str:
+    """Build (or rebuild) the verified heap for a project dir (its top-level
+    .thy files, or a session of its ROOT) under a task group — `isabelle build
+    -b`; build passing IS the verification gate. The build runs on the server;
+    this call answers within a minute. While `state` is `building` or `queued`,
+    go on with other work and call it again later with the same arguments (it is
+    the SAME build; nothing is started twice). Else it is built, or failed
+    (`error`: every error line). While it runs: `elapsed_s`, the `theory` it works on, `build_log_tail`,
+    `time_limit_s`. isabelle_cancel_build stops it. Then open files with
+    isabelle_open(file_path, task_group=..., heap_session=<name>).
+    Never set quick_and_dirty or skip_proofs, and leave no `sorry` in it: no file
+    on such a heap becomes `clean`.
+    A session name can belong to one heap only: replace=True takes it from an
+    older heap of the same task group (built from another directory).
+    A build without room on the disk is refused, or fails, with the heaps that
+    could be deleted (isabelle_delete_heap)."""
+    c = await pool.client()
+    return await _heap_call(c.heap_build(task_group, project, session_name=session_name, replace=replace))
+
+
+@tool()
+async def isabelle_cancel_build(
+    task_group: str, project: str, session_name: Optional[str] = None,
+) -> str:
+    """Stop a queued or running heap build (isabelle_build_heap) with all its
+    processes, for example when a proof in it does not end or its sources
+    changed. session_name is needed only when several run for the directory."""
+    c = await pool.client()
+    return await _heap_call(c.heap_cancel(task_group, project, session_name=session_name))
+
+
+@tool()
+async def isabelle_delete_heap(
+    task_group: str, project: str, session_name: Optional[str] = None,
+) -> str:
+    """Delete a heap that isabelle_build_heap built for this task group, with its
+    files, to free disk space (`freed_mb`, `disk`). Refused while an open file,
+    another heap or a running build uses it: the answer names them with the call
+    that ends each use. isabelle_heap_status lists the heaps with their size.
+    session_name is needed only when the directory has several heaps."""
+    c = await pool.client()
+    return await _heap_call(c.heap_delete(task_group, project, session_name=session_name))
+
+
+@tool()
+async def isabelle_heap_status(
+    task_group: Optional[str] = None, project: Optional[str] = None,
+    session_name: Optional[str] = None,
+) -> str:
+    """Heap status. With project (+task_group; +session_name when the directory
+    has several heaps): `state` (queued | building | built | stale | failed),
+    `message`, `changed_files`, the live log tail of a running build, and the
+    full manifest (theory files with digests, ROOT text, fingerprint).
+    Each heap has its `size_mb` on disk, and `disk` is the free space of the
+    volume the heaps are on; isabelle_delete_heap frees the space of a heap.
     Otherwise: the pool listing (one group, or all groups) PLUS
     `available_heaps` — every base session image on disk (HOL-Analysis,
     distribution heaps, pool-built), so you can see what sessions can start
     from before naming heap_session/field anywhere."""
     c = await pool.client()
     if project is not None and task_group is not None:
-        return _j(await c.get_heap(task_group, project))
+        return await _heap_call(c.get_heap(task_group, project, session_name=session_name))
     listing = await c.list_heaps(task_group)
     try:
         listing["available_heaps"] = (await c.list_available_heaps()).get("heaps", [])

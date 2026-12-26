@@ -115,7 +115,11 @@ class Heap:
     # ONE global bound for heap-pool builds (heap_pool.py, build_process.BUILD_SLOTS;
     # efficiency plan D4). Default 4.
     MAX_CONCURRENT_BUILDS: Final = int(os.getenv("ISABELLE_MAX_CONCURRENT_BUILDS", "4"))
-    BUILD_TIMEOUT_S: Final = float(_heap_env("BUILD_TIMEOUT_S", "3600"))
+    # The server stops a heap build after this many seconds (named in the answers about builds).
+    BUILD_TIMEOUT_S: Final = float(_heap_env("BUILD_TIMEOUT_S", "14400"))
+    # A build request answers after at most this long, with the state the build has then. Below the
+    # 60 s after which common MCP clients give up on a tool call.
+    BUILD_WAIT_S: Final = 45.0
     DEFAULT_TASK_GROUP: Final = "default"
     # Remove the on-disk heap image + build logs when a heap record is deleted
     # and no other pool entry references the same session name.
@@ -238,6 +242,9 @@ class Memory:
     # STEP_TIME_LIMIT_S seconds (the guard looks every GUARD_INTERVAL_S) is cancelled and
     # reported failed (error_kind "step_timeout"). 0 = no limit.
     STEP_TIME_LIMIT_S: Final = float(os.getenv("ISABELLE_STEP_TIME_LIMIT_S", "0"))
+    # The limit for a command of an imported file (at least STEP_TIME_LIMIT_S; off with it).
+    IMPORT_STEP_TIME_LIMIT_S: Final = float(
+        os.getenv("ISABELLE_IMPORT_STEP_TIME_LIMIT_S", "300"))
     # cgroup limits (services/cgroup_scope.py, D3/D4): "auto" puts every session prover and
     # every `isabelle build` into its own systemd scope when `systemd-run --user` works at
     # start-up (else no scope and a warning); "off" never does.

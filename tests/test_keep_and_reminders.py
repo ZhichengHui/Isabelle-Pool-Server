@@ -90,7 +90,9 @@ def test_still_running_carries_a_reminder_per_command(tiers, tmp_path, monkeypat
     monkeypatch.setattr(pool, "peek_binding", lambda p: binding)
     monkeypatch.setattr(pool, "running_commands", lambda b: [
         {"line": 204, "kind": "apply", "running_for_s": 130},
-        {"line": 9, "kind": "by", "running_for_s": 5}])
+        {"line": 9, "kind": "by", "running_for_s": 5},
+        {"line": 12, "kind": "by", "running_for_s": None}])  # start not known: no reminder
     out = json.loads(lsp_server._attach_still_running(json.dumps({"success": False}), str(f)))
     assert "Reminder 2/4" in out["reminder"] and "line 204" in out["reminder"]
     assert "reminder" in out["still_running"][0] and "reminder" not in out["still_running"][1]
+    assert out["still_running"][2] == {"line": 12, "kind": "by", "running_for_s": None}

@@ -50,22 +50,23 @@ def master_dir_of(file_path: str) -> str:
     return os.path.dirname(file_path)
 
 
-async def sibling_imports(
-    client, imports: List[str], seen: set, depth: int = 8,
-) -> List[str]:
+async def sibling_imports(client, imports: List[str], seen: set) -> List[str]:
     """The imports (not themselves siblings) of the sibling files named by the
-    absolute paths in `imports`, transitively through further siblings."""
+    absolute paths in `imports`, transitively through further siblings, however long
+    the chain is (`seen` ends a cycle)."""
     out: List[str] = []
-    for name in imports:
-        if not name.startswith("/") or name in seen or depth <= 0:
+    todo = list(imports)
+    while todo:
+        name = todo.pop(0)
+        if not name.startswith("/") or name in seen:
             continue
         seen.add(name)
         try:
             with open(name + ".thy", encoding="utf-8") as f:
                 resp = await client.parse_theory_header(f.read())
-        except OSError:
+        except Exception:  # noqa: BLE001  (unreadable or unparsable: the other files still count)
             continue
         theirs = resolve_sibling_imports(list(resp.get("imports") or []), os.path.dirname(name))
         out += [n for n in theirs if not n.startswith("/")]
-        out += await sibling_imports(client, theirs, seen, depth - 1)
+        todo += theirs
     return out

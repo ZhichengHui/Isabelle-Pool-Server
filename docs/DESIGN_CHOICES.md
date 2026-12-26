@@ -648,7 +648,7 @@ error into `{"error": "memory_pressure", "your_sessions", "others", "advice"}` a
 use (scratch always, bindings/batch items idle for `ADVICE_IDLE_S`; never the stepwise theory —
 idle there means the model was thinking), retry after `retry_after_s` when the server can reclaim
 others' idle sessions, and — on repeated failure, running builds, other task groups holding the
-memory, or external pressure — stop and tell the user: the agent cannot free that memory.
+memory, or external pressure — go on with work that needs no prover, and try again later: the agent cannot free that memory.
 Advice is computed from the registry at the moment of the refusal: when sibling creates of one
 fan-out are still in flight, the first refused item may see nothing releasable yet and get the
 retry line instead of rule 1 — correct at that instant, and the next refusal names the scratch.

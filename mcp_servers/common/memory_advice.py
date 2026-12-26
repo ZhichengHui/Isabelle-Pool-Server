@@ -12,7 +12,8 @@ Advice rules (plan §2.C B2), in order:
 2. nothing to release but the server lists idle sessions of others → retry
    after ``retry_after_s`` (the server reclaims those itself);
 3. repeated failures, builds in flight, other task groups holding the memory,
-   or external pressure → stop and tell the user: the agent cannot free that.
+   or external pressure → go on with work that needs no prover, and try again later: the agent
+   cannot free that.
 """
 
 from __future__ import annotations
@@ -68,7 +69,7 @@ def parse_http_error(exc: BaseException) -> Dict[str, Any]:
 
 def others_summary(facts: Dict[str, Any], owned_ids: set[str]) -> Dict[str, Any]:
     """What the agent does NOT own, aggregated (per task group, builds,
-    external pressure) — the material for the "tell the user" message.
+    external pressure) — what the advice says about others.
     Rows without an attributed size yet (``rss_mb`` None: no sweep has
     sampled them) are counted as ``unmeasured``, never as 0 MB."""
     rows = list(facts.get("evictable") or []) + list(facts.get("leased") or [])
@@ -191,8 +192,8 @@ def advise(  # pylint: disable=too-many-arguments
         advice.append(note)
     if not any(a.startswith(("Release", "You hold")) for a in advice):
         advice.append(
-            f"Retry in {retry} s; if it keeps failing, tell the user the prover server "
-            f"is out of memory ({tools.memory_status} shows the numbers)."
+            f"Retry in {retry} s; if it keeps failing, go on with work that needs no prover, and try again later "
+            f"({tools.memory_status} shows the numbers)."
         )
     escalate = (
         failures >= 2
@@ -201,9 +202,9 @@ def advise(  # pylint: disable=too-many-arguments
     )
     if escalate:
         advice.append(
-            "If it still fails, stop and tell the user: "
+            "If it still fails, go on with work that needs no prover, and try again later: "
             + _others_text(others)
-            + " — this agent cannot free that memory."
+            + " — you cannot free that memory."
         )
     return advice
 
@@ -272,7 +273,7 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "over. If `detail` names a line that was still running, that proof step does not end or "
                 "is very slow: replace it. Put the imported theories you are not changing into a heap "
                 "(isabelle_build_heap) and open the file on it (heap_session); if it still happens, "
-                "tell the user."
+                "go on with work that needs no prover, and try again later."
             ],
         }
     if status == 409 and error == "image_not_current":
@@ -284,7 +285,8 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "after it was built), so no session can start on it until it is rebuilt. The "
                 "server does not rebuild it: if it is a heap you built (isabelle_build_heap), its "
                 "theories are evidently still changing, so take the changing ones out of it and "
-                "rebuild it; otherwise tell the user."
+                "rebuild it; otherwise it is not "
+                "yours to rebuild: open the file on another heap."
             ],
         }
     if status == 409:
@@ -310,6 +312,13 @@ def translate_http_error(  # pylint: disable=too-many-arguments
                 "The session was closed or evicted (idle timeout, lease expiry, "
                 f"memory, or a dead prover): {tools.reopen}."
             ],
+        }
+    if status == 500 and error == "session_start_failed":
+        return {
+            "error": error,
+            "detail": info["detail"],
+            "advice": ["No session was started for this file; `detail` is what Isabelle says. A ROOT file, "
+                       "an import or a heap named there has to be changed: the same call fails again."],
         }
     return {
         "error": f"http_{status}" if status else type(exc).__name__,

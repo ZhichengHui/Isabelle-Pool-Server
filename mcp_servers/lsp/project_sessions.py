@@ -6,7 +6,7 @@ and a session can only start on an image that exists (the server never builds on
 start). So, for a file inside a git repository whose ROOT files define the sessions its imports
 name, the binding and scratch sessions are acquired with
 
-  - session_dirs: every directory of the repository that holds a ROOT file, and
+  - session_dirs: the directories of the repository whose ROOT files define these sessions, and
   - field: the first ancestor of the imported session that the project does not define (the
     image the project builds on, e.g. AutoCorrode); the project's own theories load from source.
 
@@ -137,6 +137,29 @@ def outside_ancestor(session: str, parents: Dict[str, str]) -> Optional[str]:
     return s
 
 
+def _needed(dirs: List[str], sessions: List[str]) -> List[str]:
+    """Those of `dirs` whose ROOT defines one of `sessions` or a session that such an entry names (its
+    parent, `sessions`). The others are left out: Isabelle refuses all of them when two sessions,
+    also unused ones, name the same directory."""
+    texts: Dict[str, str] = {}
+    for d in dirs:
+        try:
+            with open(os.path.join(d, "ROOT"), encoding="utf-8") as f:
+                texts[d] = f.read()
+        except OSError:
+            continue
+    home = {name: d for d in texts for name in session_parents([d])}
+    kept: set = set()
+    todo = [s for s in sessions if s in home]
+    while todo:
+        d = home[todo.pop()]
+        if d not in kept:
+            kept.add(d)
+            words = set(re.findall(r"[A-Za-z0-9_+\-]+", texts[d]))
+            todo.extend(s for s in home if s in words)
+    return [d for d in dirs if d in kept]
+
+
 def project_context(imports: List[str], file_path: str) -> Tuple[Optional[str], Tuple[str, ...]]:
     """(field, session_dirs) for a file whose imports name sessions of its own project, else
     (None, ()). The field is the image the first such import's session builds on."""
@@ -151,7 +174,7 @@ def project_context(imports: List[str], file_path: str) -> Tuple[Optional[str], 
             project_sessions.append(m.group(1))
     if not project_sessions:
         return None, ()
-    dirs = without_duplicates(project_session_dirs(root))
+    dirs = _needed(without_duplicates(project_session_dirs(root)), project_sessions)
     parents = session_parents(dirs)
     for s in project_sessions:
         field = outside_ancestor(s, parents)

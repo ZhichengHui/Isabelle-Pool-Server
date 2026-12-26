@@ -210,7 +210,7 @@ async def warmup_lsp(session, cfg, logger, file_path: Path) -> None:
         )
         await asyncio.wait_for(
             call_tool(session, "isabelle_query",
-                      {"file_path": str(file_path), "command": "thm TrueI"}),
+                      {"file_path": str(file_path), "query": "thm TrueI"}),
             timeout=cfg.budgets.tool_timeout_seconds,
         )
         if theorem_line is not None:

@@ -7,10 +7,10 @@ from server.app.services.unicode_normaliser import normalise_for_isabelle
 
 from .schemas.API_models import (
     CommandRange,
-    HeapEntryResponse,
     LocatedCommand,
     Position,
 )
+from .schemas.heap_models import HeapEntryResponse
 
 logger = get_logger(__name__)
 
@@ -80,14 +80,23 @@ def session_status(session: Any) -> str:
 
 
 def heap_entry_response(entry) -> HeapEntryResponse:
+    """`entry` as HeapPool.view gives it."""
     return HeapEntryResponse(
         task_group=entry["task_group"],
         project=entry["project"],
         session_name=entry["session_name"],
         root_dir=entry["root_dir"],
         fingerprint=entry["fingerprint"],
+        state=entry["state"],
+        message=entry["message"],
         status=entry["status"],
+        elapsed_s=entry.get("elapsed_s"),
+        theory=entry.get("theory"),
+        time_limit_s=entry.get("time_limit_s"),
+        changed_files=entry.get("changed_files") or [],
+        error=entry.get("error"),
         built_at=entry.get("built_at"),
         built_by=entry.get("built_by"),
         build_log_tail=entry.get("build_log_tail", ""),
+        size_mb=entry.get("size_mb") or 0.0,
     )
