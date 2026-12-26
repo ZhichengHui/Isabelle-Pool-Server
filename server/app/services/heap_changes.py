@@ -44,6 +44,9 @@ def _digest(path: str) -> Optional[str]:
     return hit[1]
 
 
+file_digest = _digest  # for heap_freshness.py
+
+
 def built_sources(field: str) -> Built:
     """The sources of image `field` and of the images below it, as their build databases say."""
     imgs, env, found = image_select.images(), image_select.settings(), {}

@@ -54,3 +54,21 @@ def test_cancelling_the_waiter_ends_the_group(tmp_path):
 
     asyncio.run(main())
     assert not _group_alive(procs[0].pid)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_prover_in_its_own_process_group_is_ended_too(tmp_path, cancel):
+    """isabelle starts poly through bash_process, which calls setsid."""
+    pid_file = tmp_path / "pid"
+    cmd = ["bash", "-c", f"setsid bash -c 'echo $$ > {pid_file}; exec sleep 60' & wait"]
+
+    async def main():
+        task = asyncio.ensure_future(build_process.run(
+            cmd, tmp_path / "b.log", timeout_s=None if cancel else 0.5))
+        await asyncio.sleep(0.4)
+        if cancel:
+            task.cancel()
+        await asyncio.wait({task})
+
+    asyncio.run(main())
+    assert not _group_alive(int(pid_file.read_text()))

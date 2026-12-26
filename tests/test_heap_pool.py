@@ -1,7 +1,6 @@
 """Unit tests for the heap pool (Stage 3) — no Isabelle backend needed.
 
-The `isabelle build` subprocess is faked by monkeypatching
-``asyncio.create_subprocess_exec``; state dirs are tmp_path.
+The `isabelle build` subprocess is faked (tests/heap_fakes.py); state dirs are tmp_path.
 """
 from __future__ import annotations
 
@@ -12,42 +11,18 @@ import pytest
 from pydantic import ValidationError
 
 from server.app.api.v1.schemas.API_models import (
-    HeapBuildRequest,
     SessionAcquireRequest,
     SessionCreateRequest,
 )
+from server.app.api.v1.schemas.heap_models import HeapBuildRequest
 from server.app.services.heap_pool import (
     HeapBuildFailed,
-    HeapBuildInProgress,
     HeapCrossGroup,
     HeapNotFound,
     HeapNotReady,
     HeapPool,
 )
-
-
-class _FakeProc:
-    """`isabelle build` as build_process.start runs it: output goes to the log file it is given."""
-
-    def __init__(self, returncode=0, delay=0.0):
-        self.returncode = None
-        self._rc = returncode
-        self._delay = delay
-        self.pid = -1
-
-    async def wait(self):
-        if self._delay:
-            await asyncio.sleep(self._delay)
-        self.returncode = self._rc
-        return self._rc
-
-
-def _fake_exec(monkeypatch, returncode=0, delay=0.0, out=b"Build OK\n"):
-    async def fake(*args, **kwargs):
-        kwargs["stdout"].write(out)
-        return _FakeProc(returncode=returncode, delay=delay)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake)
+from tests.heap_fakes import fake_isabelle
 
 
 def _project(tmp_path, name="proj"):
@@ -63,7 +38,7 @@ def _project(tmp_path, name="proj"):
 
 
 def _pool(tmp_path, monkeypatch, **fake_kwargs):
-    _fake_exec(monkeypatch, **fake_kwargs)
+    fake_isabelle(monkeypatch, tmp_path, **fake_kwargs)
     return HeapPool(state_dir=str(tmp_path / "heap_state"), allowed_roots=[str(tmp_path)])
 
 
@@ -226,20 +201,16 @@ def test_staleness_gate(tmp_path, monkeypatch):
     assert pool.get("alpha", str(proj))["status"] == "stale"
 
 
-def test_build_lock_per_key(tmp_path, monkeypatch):
+def test_a_second_request_joins_the_running_build(tmp_path, monkeypatch):
     pool = _pool(tmp_path, monkeypatch, delay=0.3)
     proj = _project(tmp_path)
 
     async def run_two():
-        first = asyncio.create_task(pool.build("alpha", str(proj), session_name="Hp1"))
-        await asyncio.sleep(0.05)  # let the first build take the lock
-        with pytest.raises(HeapBuildInProgress) as exc_info:
-            await pool.build("alpha", str(proj), session_name="Hp1")
-        assert exc_info.value.status_code == 409
-        return await first
+        first = await pool.start_build("alpha", str(proj), session_name="Hp1")
+        return first, await pool.build("alpha", str(proj), session_name="Hp1")
 
-    entry = asyncio.run(run_two())
-    assert entry["status"] == "ready"
+    first, second = asyncio.run(run_two())
+    assert first is second and second["status"] == "ready"
 
 
 def test_group_isolation(tmp_path, monkeypatch):
@@ -275,7 +246,7 @@ def test_interrupted_build_comes_back_failed(tmp_path, monkeypatch):
     proj = _project(tmp_path)
     asyncio.run(pool.build("alpha", str(proj), session_name="Hp1"))
     # simulate a crash mid-build: rewrite the manifest as "building"
-    path = pool._manifest_path("alpha", str(proj))
+    path = pool._manifest_path("alpha", str(proj), "Hp1")
     data = json.loads(path.read_text())
     data["status"] = "building"
     path.write_text(json.dumps(data))
@@ -358,7 +329,9 @@ def test_delete_keeps_image_while_other_entry_references_it(tmp_path, monkeypatc
     proj = _project(tmp_path)
     proj2 = _project(tmp_path, "proj2")
     asyncio.run(pool.build("alpha", str(proj), session_name="Hp1"))
-    asyncio.run(pool.build("beta", str(proj2), session_name="Hp1"))  # same name, other group
+    # a record from before names were unique on the server (P7 d)
+    entry = {**pool.get("alpha", str(proj)), "task_group": "beta", "project": str(proj2)}
+    pool._entries[("beta", str(proj2), "Hp1")] = entry
     home = _fake_home(tmp_path, ["Hp1"])
     monkeypatch.setattr(pool, "_home_user", home)
     pool.delete("alpha", str(proj))

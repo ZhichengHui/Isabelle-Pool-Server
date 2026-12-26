@@ -93,7 +93,8 @@ async def create_session(
 ):
     if request is None:
         request = SessionCreateWithDirsRequest()
-    theories, field, task_group, session_dirs, dependency_extra = _session_inputs(request, heap_pool)
+    theories, field, task_group, session_dirs, dependency_extra = await asyncio.to_thread(
+        _session_inputs, request, heap_pool)
 
     with logging_context(field=field or "default"):
         logger.info("creating session theories=%s task_group=%s", theories or [], task_group)
@@ -145,7 +146,8 @@ async def acquire_session(
     session_manager: SessionManagerDep,
     heap_pool: HeapPoolDep,
 ):
-    theories, field, task_group, session_dirs, dependency_extra = _session_inputs(request, heap_pool)
+    theories, field, task_group, session_dirs, dependency_extra = await asyncio.to_thread(
+        _session_inputs, request, heap_pool)
 
     with logging_context(field=field or "default"):
         logger.info(

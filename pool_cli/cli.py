@@ -498,34 +498,30 @@ async def cmd_fill_cancel(c, st, out, a) -> Any:
 
 
 async def cmd_build_heap(c, st, out, a) -> Any:
-    task = asyncio.ensure_future(c.heap_build(a.task_group, a.project, session_name=a.session))
-    t0 = time.monotonic()
     last = None
-    while True:
-        done, _ = await asyncio.wait({task}, timeout=min(15.0, out.every) if out.every else None)
-        if done:
+    replace = a.replace
+    while True:  # each call waits a while for the one build the server runs
+        r = await c.heap_build(a.task_group, a.project, session_name=a.session, replace=replace)
+        if r.get("state") not in ("queued", "building"):
             break
-        try:
-            m = await c.get_heap(a.task_group, a.project)
-            tail = (m.get("build_log_tail") or "").strip().splitlines()
-            key = (m.get("status"), tail[-1] if tail else "")
-        except httpx.HTTPError:
-            key = ("?", "")
-        out.progress(f"heap {a.task_group}/{a.project}: {key[0]}, {int(time.monotonic() - t0)}s"
-                     + (f", log: {key[1][:160]}" if key[1] else ""), force=key != last)
+        replace, a.session = False, r["session_name"]
+        key = (r["state"], r.get("theory"))
+        out.progress(f"heap {a.task_group}/{a.project}: {r['state']}, {int(r.get('elapsed_s') or 0)}s"
+                     + (f", theory {r['theory']}" if r.get("theory") else ""), force=key != last)
         last = key
-    try:
-        r = task.result()
-    except httpx.HTTPStatusError as e:
-        return http_error(e)
-    if r.get("status") == "ready":
+    if r.get("state") == "built":
         r.pop("build_log_tail", None)
     return r
 
 
+async def cmd_cancel_build(c, st, out, a) -> Any:
+    r = await c.heap_cancel(a.task_group, a.project, session_name=a.session)
+    return {k: r.get(k) for k in ("task_group", "project", "session_name", "message")}
+
+
 async def cmd_heaps(c, st, out, a) -> Any:
     if a.project:
-        return await c.get_heap(a.task_group or DEFAULT_TASK_GROUP, a.project)
+        return await c.get_heap(a.task_group or DEFAULT_TASK_GROUP, a.project, session_name=a.session)
     r = await c.list_heaps(a.task_group)
     with contextlib.suppress(httpx.HTTPError):
         r["available_heaps"] = (await c.list_available_heaps()).get("heaps")
@@ -622,10 +618,18 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("task_group")
     s.add_argument("project")
     s.add_argument("--session", help="session name (default: from the project)")
+    s.add_argument("--replace", action="store_true",
+                   help="take the session name from an older heap of the group")
+
+    s = add("cancel-build", cmd_cancel_build, "stop a queued or running heap build")
+    s.add_argument("task_group")
+    s.add_argument("project")
+    s.add_argument("--session", help="session name (when several builds of the directory run)")
 
     s = add("heaps", cmd_heaps, "heap pool listing, or one heap's manifest")
     s.add_argument("task_group", nargs="?")
     s.add_argument("project", nargs="?")
+    s.add_argument("--session", help="session name (when the directory has several heaps)")
 
     add("list", cmd_list, "files this client holds a session for")
     s = add("close", cmd_close, "release the file's session")

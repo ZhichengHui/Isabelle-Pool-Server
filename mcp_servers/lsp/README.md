@@ -117,8 +117,9 @@ file session, 2026-11-24).
 Heap pool:
 | Tool | What it does |
 |---|---|
-| `isabelle_build_heap(task_group, project, session_name?)` | `isabelle build -b` the project's top-level .thy files into a verified heap (long-running) |
-| `isabelle_heap_status(task_group?, project?)` | With both args: the full manifest (file hashes, ROOT text, fingerprint, log tail). Otherwise: pool listing **plus `available_heaps`** — every base session image on disk (HOL-Analysis, distribution heaps, pool-built), so you can see what sessions can start from before naming `heap_session`/`field` anywhere |
+| `isabelle_build_heap(task_group, project, session_name?, replace?)` | `isabelle build -b` the project's top-level .thy files, or a session of its ROOT, into a verified heap. The build runs in the background: the call answers within a minute with `state` (queued, building, built, failed), elapsed time, the theory it works on and the log tail; the same call again goes on waiting for that build. `error` holds every error line. `replace`: take the session name from an older heap of the group |
+| `isabelle_cancel_build(task_group, project, session_name?)` | Stop a queued or running build with all its processes |
+| `isabelle_heap_status(task_group?, project?, session_name?)` | With group and project: the state, the files changed since the build, the live log of a running build and the full manifest (file digests, ROOT text, fingerprint). Otherwise: pool listing **plus `available_heaps`** — every base session image on disk (HOL-Analysis, distribution heaps, pool-built), so you can see what sessions can start from before naming `heap_session`/`field` anywhere |
 
 Server endpoints the agent may also want (REST, same server the MCP wraps):
 `GET /api/v1/heaps/available` (the raw `available_heaps` listing) and
