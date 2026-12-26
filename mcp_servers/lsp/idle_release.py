@@ -51,6 +51,7 @@ async def release_once(pool: Any, max_idle_s: float, now: float | None = None) -
         if binding is None or binding.lock.locked():
             continue
         if await pool.close_binding(path, destroy=False):
+            pool._reopen[path] = (binding.task_group, binding.heap_session)
             released.append(path)
     dropped = await pool.retire_idle_scratch(max_idle_s)
     if released or dropped:

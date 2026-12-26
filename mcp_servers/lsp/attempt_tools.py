@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -29,7 +30,7 @@ import httpx
 from ..common import dump_json as _j
 from ..common import translate_http_error
 from .config import Config
-from .pool import attempt_prefix, file_context, master_dir_of
+from .pool import attempt_prefix, canonical_path, file_context, master_dir_of
 from .reminders import add_reminder
 from .scratch_names import rename_header
 from .server import TOOLS, _bound_synced, pool, synced_tool
@@ -122,7 +123,7 @@ async def _on_scratch(binding: Any, text: str, line: int, candidates: List[str],
     c = await pool.client()
     master_dir = master_dir_of(binding.file_path)
     imports, field, session_dirs = await file_context(c, text, binding.file_path,
-                                                      binding.heap_session)
+                                                      binding.heap_session, binding.task_group)
     key = pool.scratch_key(binding.task_group, binding.heap_session, imports, field,
                            session_dirs, binding.import_digest)
     sem = asyncio.Semaphore(max(1, min(Config.MAX_PARALLEL, len(candidates))))
@@ -164,7 +165,8 @@ async def isabelle_multi_attempt(
     file_path: str, line: int, candidates: List[str], timeout: Optional[float] = None,
 ) -> str:
     """Try several proof-step candidates at a position, in the file's own session — the
-    file and its proof state are never modified.
+    file and its proof state are never modified. The file must be open (isabelle_open, or any
+    call that checked it before); otherwise the answer is `not_open`.
 
     `line` (1-based) is the first line of the file text that the candidate REPLACES: the
     candidate takes the place of line `line` and of every line after it, and the rest of the
@@ -210,6 +212,14 @@ async def isabelle_multi_attempt(
     isabelle_release_idle(), then retry; if the advice says the memory is
     held by others, stop and tell the user.
     """
+    if not pool.is_open(file_path) and os.path.isfile(canonical_path(file_path)):
+        return _j({
+            "error": "not_open",
+            "file": file_path,
+            "detail": "The file is not open, so no candidate was run. Call isabelle_open first (with "
+                      "task_group and heap_session if it uses a heap), then try the candidates again. "
+                      "A new session takes several GB of memory and may load the file's imports from "
+                      "source, so it is not started here."})
     binding, _ = await _bound_synced(file_path)
     text = binding.cached_text or ""
     n_lines = len(text.splitlines())

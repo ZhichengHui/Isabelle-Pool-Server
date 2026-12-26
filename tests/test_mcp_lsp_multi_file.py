@@ -106,7 +106,7 @@ def _pool(monkeypatch, context):
     async def get_client():
         return client
 
-    async def file_context(_client, _text, _path, _heap):
+    async def file_context(_client, _text, _path, _heap, _group, _notes):
         return [], context[0], list(context[1])
 
     async def create(path, group, heap, _old, release_old=True):

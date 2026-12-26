@@ -81,8 +81,8 @@ def test_isabelle_open_returns_while_the_server_does_not_answer(monkeypatch, tmp
         async def parse_theory_header(self, *_a, **_k):
             return {"imports": ["Main"], "suggested_field": None}
 
-        async def select_field(self, *_a, **_k):
-            return "HOL"
+        async def select_image(self, *_a, **_k):
+            return {"field": "HOL"}
 
         async def acquire_session(self, **_k):
             await asyncio.sleep(3600)

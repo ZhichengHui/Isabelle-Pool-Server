@@ -41,7 +41,7 @@ def _pool(monkeypatch, tmp_path, reused):
             n[0] += 1
             return {"session_id": f"s{n[0]}", "lease_id": f"l{n[0]}", "reused": reused}
 
-    async def ctx(c, text, canon, heap_session):
+    async def ctx(c, text, canon, heap_session, *_):
         return [str(tmp_path / "B")], "HOL", ()
 
     async def files(c, imports, canon, dirs):

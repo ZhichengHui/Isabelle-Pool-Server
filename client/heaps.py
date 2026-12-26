@@ -85,13 +85,17 @@ class HeapsMixin(ClientBase):
         return response.json()
 
     async def select_image(
-        self, imports: list[str], field: str | None, session_dirs: list[str] | None = None
+        self, imports: list[str], field: str | None, session_dirs: list[str] | None = None,
+        *, task_group: str | None = None, heap_session: str | None = None,
     ) -> dict:
         """The server's choice of start image for `imports`: {field, from_source, stale}
-        (server/app/services/image_select.py `selection`). An older server answers {field} only."""
+        (server/app/services/image_select.py `selection`), and `note`: the warning when theories
+        of other sessions will be loaded from source. With `heap_session` nothing is chosen, the
+        answer is about that heap. An older server answers {field} only."""
         response = await self._request(
             "POST", "/api/v1/select_field",
-            json_body={"imports": imports, "field": field, "session_dirs": session_dirs or []},
+            json_body={"imports": imports, "field": field, "session_dirs": session_dirs or [],
+                       "task_group": task_group, "heap_session": heap_session},
         )
         response.raise_for_status()
         return response.json()

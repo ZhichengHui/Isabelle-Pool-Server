@@ -12,7 +12,7 @@ Load a tool with ToolSearch when a rule calls for it; its description says how t
 | Tool | Use it to |
 |---|---|
 | `isabelle_open` | bind the file to an Isabelle session (once per file) |
-| `isabelle_diagnostic_messages` | re-check the file after an edit: errors, warnings, `still_running` |
+| `isabelle_diagnostic_messages` | re-check the file after an edit: `state` first (`still checking` is not a result), then errors, warnings, `still_running` |
 | `isabelle_goal` | read the goals before and after the command at a line |
 | `isabelle_multi_attempt` | test candidate steps at a line in the file's own session, from the proof state there and without changing the file; reports for each a `verdict` and the goals it leaves |
 | `isabelle_sledgehammer` | search a proof of a goal with external provers |
@@ -72,7 +72,7 @@ server builds no heap on its own: which theories go into a heap is your decision
    step time limit or the memory guard stopped it) and a candidate with `cancelled_memory` are
    failed steps: replace them like any failed step, never retry them unchanged; a stopped command
    is not run again until it or the text before it changes.
-6. The proof is done when `isabelle_diagnostic_messages` reports no errors and no `still_running`
+6. The proof is done when `isabelle_diagnostic_messages` reports `state: clean`, no errors and no `still_running`
    and `grep` finds no `sorry` in the file. Then run the task's batch build once, saving its output
    with `tee`. Use a batch build only for this final check and, when a change reaches many theories,
    to list all their errors at once (then fix them all before building again); never to test a single
