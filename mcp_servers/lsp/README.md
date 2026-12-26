@@ -87,7 +87,7 @@ Memory (see "Memory protocol" below):
 Read-only (each syncs first):
 | Tool | What it does |
 |---|---|
-| `isabelle_diagnostic_messages(file_path, severity?)` | Begins with `state`: `clean`, `errors` or `still checking` (not a result yet; `state_detail` says what it waits for). Per-command errors/warnings with line/col ranges + status (severity filter: `error`/`warning`) |
+| `isabelle_diagnostic_messages(file_path, severity?)` | Begins with `state`: `clean` (the only one that means proved: this file, its imports and its heap as they are now), `errors`, `still checking` (not a result yet), `outdated` (a file or the heap changed), `incomplete` (a proof or the final `end` is missing, also below the file) or `unknown`; `state_detail` says why and which call helps, `success` is true for `clean` only. Per-command errors/warnings with line/col ranges + status (severity filter: `error`/`warning`) |
 | `isabelle_goal(file_path, line)` | Goal state before/after the command that starts at the first non-blank character of `line` (a line inside a command, blank or a comment maps to the command before it); needs `ISABELLE_SHOW_STATES=true` (the default), otherwise the result carries an error instead of empty goals |
 | `isabelle_command_at_line(file_path, line)` | The command containing `line` (+ range) |
 | `isabelle_proof_state(file_path)` | Tip subgoals / proof_finished / pending_qed |

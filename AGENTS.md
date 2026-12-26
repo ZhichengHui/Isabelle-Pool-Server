@@ -277,6 +277,7 @@ What the modules guard:
 | `test_checkpoint_restore.py` | Checkpoint ids validated, all-or-nothing restore (Bug 22). |
 | `test_document_sync.py`, `test_readonly_mode_server_prep.py`, `test_theory_parsing.py` | Incremental `load_document` sync, read-only-mode server prep, canonical header parser and its consumers. |
 | `test_source_checks.py`, `test_heap_disk.py`, `test_open_moves.py` | The hint for files checked again; disk space and deletion of heaps; `isabelle_open` on an open file. Live: `tests/live/heap_hints.py`. |
+| `test_verdict.py` | When a file may be called `clean`: every other state and its reason; watched heaps, ROOT and loaded files. Live: `tests/live/clean_rule.py`. |
 | `test_heap_pool.py`, `test_heap_builds.py` | Heap pool with a faked `isabelle build` (`heap_fakes.py`): registry and gates; background builds, staleness, names. |
 | `test_mcp_lsp_server.py`, `test_mcp_tools_smoke.py` | LSP pool logic (scratch bracket, single-flight bindings, clean-only reuse — Bugs 17, 19, 20, 21); both MCP servers spawned in-process with their full tool surface and descriptions (Bug 24). |
 | `test_client_paths.py` | The async client hits the server's real routes (httpx MockTransport). |
