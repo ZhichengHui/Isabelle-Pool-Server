@@ -251,6 +251,7 @@ class HeapBuilds:
         if entry["status"] == FAILED:
             ago = heap_freshness.seconds_since(entry.get("ended_at"))
             when = f" This is the result of the build that ended {ago} s ago." if ago is not None else ""
+            out["error"] = entry["error"] = entry.get("error") or entry.get("build_log_tail")
             out["message"] = f"The build failed, see `error`.{when} To build again: {again}"
             return out
         reason = heap_freshness.check(entry)
