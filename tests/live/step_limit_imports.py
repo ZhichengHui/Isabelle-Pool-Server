@@ -101,7 +101,7 @@ def clock():
     time.sleep(20)
     f.write("Top", 'Base "HOL-Probability.Probability"', 'lemma "True" by simp\n')
     waiting = "theories from source" in str(f.load("Top", 1)[1].get("error"))
-    body, _ = until_stopped(f, "Top", 100)
+    body, _ = until_stopped(f, "Top", 300)  # the answer comes when the library is loaded: 90 to 120 s
     check("a step is stopped although the file is being synced",
           waiting and body.get("error_kind") == "step_timeout",
           f"{time.time() - start:.0f} s, see the time of the stop in the server's log")
