@@ -23,7 +23,7 @@ logger = get_logger(__name__)
 
 # The hint appears when files were checked with the same content for at least the MIN_CHECKS-th time
 # and this took at least MIN_SECONDS in all this time.
-MIN_CHECKS = 2
+MIN_CHECKS = 3
 MIN_SECONDS = 60.0
 
 _CALL_TIMEOUT_S = 20.0

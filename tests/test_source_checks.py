@@ -23,10 +23,11 @@ def _times(checks, *files, n=MIN_CHECKS, heap=""):
     return [checks.record(files, heap) for _ in range(n)]
 
 
-def test_the_hint_comes_with_the_second_check_and_with_every_later_one():
-    found = _times(SourceChecks(), _file("/p/A.thy"), n=3)
-    assert found[0] is None
-    assert [f.files[0]["checks"] for f in found[1:]] == [2, 3] and found[1].seconds == MIN_SECONDS
+def test_the_hint_comes_with_the_nth_check_and_with_every_later_one():
+    found = _times(SourceChecks(), _file("/p/A.thy"), n=MIN_CHECKS + 1)
+    assert found[:MIN_CHECKS - 1] == [None] * (MIN_CHECKS - 1)
+    assert [f.files[0]["checks"] for f in found[MIN_CHECKS - 1:]] == [MIN_CHECKS, MIN_CHECKS + 1]
+    assert found[-1].seconds == MIN_SECONDS
 
 
 def test_a_check_that_was_counted_gives_no_second_hint():
@@ -38,26 +39,26 @@ def test_a_check_that_was_counted_gives_no_second_hint():
 def test_a_changed_file_starts_again():
     checks = SourceChecks()
     _times(checks, _file("/p/A.thy"))
-    assert checks.record([_file("/p/A.thy", digest="other")]) is None
-    assert checks.record([_file("/p/A.thy", digest="other")]).files[0]["checks"] == 2
+    found = _times(checks, _file("/p/A.thy", digest="other"))
+    assert found[:-1] == [None] * (MIN_CHECKS - 1) and found[-1].files[0]["checks"] == MIN_CHECKS
 
 
 def test_short_checks_and_parallel_time_do_not_add_up():
     half = int(MIN_SECONDS * 500)
     parallel = [_file("/p/A.thy", busy=[[0, half]]), _file("/p/B.thy", busy=[[0, half]])]
-    assert _times(SourceChecks(), *parallel) == [None, None]
+    assert _times(SourceChecks(), *parallel) == [None] * MIN_CHECKS
     in_a_row = [_file("/p/A.thy", busy=[[0, half]]), _file("/p/B.thy", busy=[[half, 2 * half]])]
-    assert _times(SourceChecks(), *in_a_row)[1].seconds == MIN_SECONDS
+    assert _times(SourceChecks(), *in_a_row)[-1].seconds == MIN_SECONDS
 
 
 def test_files_no_heap_can_be_built_from_are_left_out():
     files = [_file("/p/A.thy", clean=False), _file("/p/B.thy", imports=["/p/A.thy"]), _file("/p/C.thy")]
-    assert [f["file"] for f in _times(SourceChecks(), *files)[1].files] == ["/p/C.thy"]
+    assert [f["file"] for f in _times(SourceChecks(), *files)[-1].files] == ["/p/C.thy"]
 
 
 def test_another_heap_is_counted_for_itself():
     checks = SourceChecks()
-    checks.record([_file("/p/A.thy")], "one")
+    _times(checks, _file("/p/A.thy"), n=MIN_CHECKS - 1, heap="one")
     assert checks.record([_file("/p/A.thy")], "two") is None
     assert checks.record([_file("/p/A.thy")], "one") is not None
 
@@ -93,7 +94,7 @@ def _hint(project, pool, field="HOL", theory="Draft.", dirs=()):
     files = [_file(a, theory + "A"), _file(b, theory + "B", imports=[a])]
     listed = {"files": files, "imports": [str(b)]}
     session = SimpleNamespace(field=field, task_group="g", session_dirs=list(dirs))
-    return heap_hint.text(_times(SourceChecks(), *files)[1], listed, str(top), session, pool)
+    return heap_hint.text(_times(SourceChecks(), *files)[-1], listed, str(top), session, pool)
 
 
 def _heap(project, name="H"):
@@ -107,7 +108,8 @@ def _heap(project, name="H"):
 
 def test_a_heap_that_has_the_files_is_named_with_the_call(project):
     text = _hint(project, _Pool(_heap(project)))
-    assert f"{project}/A.thy (2nd time), {project}/B.thy (2nd time). This took 60 s" in text
+    nth = {2: "2nd", 3: "3rd"}[MIN_CHECKS]
+    assert f"{project}/A.thy ({nth} time), {project}/B.thy ({nth} time). This took 60 s" in text
     assert (f"Call isabelle_open(file_path='{project}/Top.thy', task_group='g', heap_session='H')") in text
     assert f'in {project}/Top.thy import "H.B" for B' in text and "build" not in text
 
@@ -156,7 +158,7 @@ def test_a_session_of_the_project_with_just_these_files_is_built_as_it_is(projec
     (lib / "ROOT").write_text("session Lib = HOL +\n  theories A B\n")
     a, b = lib / "A.thy", lib / "B.thy"
     files = [_file(a, "Lib.A"), _file(b, "Lib.B", imports=[a])]
-    found = _times(SourceChecks(), *files)[1]
+    found = _times(SourceChecks(), *files)[-1]
     session = SimpleNamespace(field="HOL", task_group="g", session_dirs=[str(lib)])
     text = heap_hint.text(found, {"files": files, "imports": [str(b)]}, str(project / "Top.thy"), session, _Pool())
     assert (f"To build one, call isabelle_build_heap(task_group='g', project='{lib}', session_name='Lib'). "
@@ -166,7 +168,7 @@ def test_a_session_of_the_project_with_just_these_files_is_built_as_it_is(projec
 
 def test_theories_of_libraries_come_with_their_session(project):
     files = [_file("/lib/Multiset.thy", "HOL-Library.Multiset")]
-    found = _times(SourceChecks(), *files)[1]
+    found = _times(SourceChecks(), *files)[-1]
     session = SimpleNamespace(field="HOL", task_group="g", session_dirs=[])
     text = heap_hint.text(found, {"files": files, "imports": ["/lib/Multiset.thy"]},
                           str(project / "Top.thy"), session, _Pool())
@@ -182,5 +184,5 @@ def test_a_backend_without_the_list_gives_no_hint_and_no_error(monkeypatch):
     monkeypatch.setattr(source_checks, "_checks", SourceChecks())
     monkeypatch.setattr(heap_hint, "text", lambda *a: "HINT")
     answer = json.dumps({"files": [_file("/p/A.thy")], "imports": ["/p/A.thy"]})
-    assert [source_checks.after_check(session(a), None, "/p/T.thy") for a in (None, "", answer, answer)] == [
-        None, None, None, "HINT"]
+    assert [source_checks.after_check(session(a), None, "/p/T.thy") for a in (None, "", *[answer] * MIN_CHECKS)] == [
+        None] * (MIN_CHECKS + 1) + ["HINT"]

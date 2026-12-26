@@ -123,7 +123,7 @@ Heap pool:
 | `isabelle_heap_status(task_group?, project?, session_name?)` | With group and project: the state, the files changed since the build, the live log of a running build and the full manifest (file digests, ROOT text, fingerprint). Each heap has `size_mb`, and `disk` is the free space of the volume the heaps are on. Otherwise: pool listing **plus `available_heaps`** — every base session image on disk (HOL-Analysis, distribution heaps, pool-built), so you can see what sessions can start from before naming `heap_session`/`field` anywhere |
 
 `heap_note`: when imported files were checked from source again although nothing in them or in what
-they import changed, for the 2nd time or more and for 60 s or more, the next result names them, with
+they import changed, for the 3rd time or more and for 60 s or more, the next result names them, with
 the count (over all sessions of the server), the seconds, and the exact call: `isabelle_open` on an
 up-to-date heap of the task group that has them, else the ROOT and `isabelle_build_heap`. One check gives
 one note. Both limits are at the top of `server/app/services/source_checks.py`.
