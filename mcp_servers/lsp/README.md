@@ -43,7 +43,7 @@ since the last sync, the new text is pushed via `load_document(report=true)`
 A load waits until every command is processed, at most `..._LOAD_TIMEOUT`. When it
 times out, the results of `isabelle_open`, `isabelle_sync` and every file-scoped
 tool that are JSON objects get `still_running`: the commands still running (line,
-kind, `running_for_s`, the seconds since this MCP first saw the command running)
+kind, `running_for_s`, the seconds since the command itself began to run, `null` if not known)
 and a note. Their results are missing; other commands may be incomplete (PIDE
 checks later proofs in parallel, so their errors can still appear). A command that
 does not terminate makes every later check of the file wait the full budget until

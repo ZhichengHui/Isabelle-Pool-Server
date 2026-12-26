@@ -256,6 +256,7 @@ object Document_Utils {
    * Returns a JSON string: {"timed_out":bool,"elapsed_ms":int,
    *   "commands":[{"i":int,"line":int (chunk-relative, 1-based),"node_line":int (absolute),
    *                "kind":str,"status":str,
+   *                "running_for_s":number (status "running" with a known start only),
    *                "range":{"start":{"line":int,"col":int},"end":{"line":int,"col":int}},
    *                "messages":[{"sev":"error|warning","text":str}]}]}
    *
@@ -355,7 +356,9 @@ object Document_Utils {
             "kind" -> command.span.name,
             "status" -> status,
             "messages" -> message_objs(command)
-          )
+          ) ++
+            (if (status == "running") Running_Clock.json(session, state, version, command)
+             else JSON.Object.empty)
           val obj: JSON.T =
             range_obj(start_offset, command.length) match {
               case Some(range_json) => base_fields + ("range" -> range_json)

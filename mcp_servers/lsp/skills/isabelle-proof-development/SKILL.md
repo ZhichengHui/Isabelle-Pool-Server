@@ -66,7 +66,8 @@ server builds no heap on its own: which theories go into a heap is your decision
    `isabelle_multi_attempt` uses it as its default `timeout`.
 5. A result with `still_running` means a command is still running after the 30 s a check waits.
    With a server step time limit, check again: the command either finishes or the server stops it.
-   Without one: while its `running_for_s` is below the step's limit (rule 4), check again; once it
+   `running_for_s` is the time since that command itself began to run: a small number means the
+   file is long, not that the step is slow. Without a limit: while `running_for_s` is below the step's limit (rule 4), check again; once it
    exceeds the limit, replace the step at the smallest listed line with a tested alternative or
    `sorry` and check again, before anything else. A command the server stopped (its error says the
    step time limit or the memory guard stopped it) and a candidate with `cancelled_memory` are

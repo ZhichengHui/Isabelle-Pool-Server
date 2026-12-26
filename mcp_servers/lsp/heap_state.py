@@ -32,7 +32,6 @@ async def new_session(pool, binding) -> None:
     await pool._safe_destroy(binding)
     for name in ("session_id", "lease_id", "context"):
         setattr(binding, name, getattr(fresh, name))
-    binding.running_since = {}
     async with pool._bindings_lock:
         pool._bindings[binding.file_path] = binding
 

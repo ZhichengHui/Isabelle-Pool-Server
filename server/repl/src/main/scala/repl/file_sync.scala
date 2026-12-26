@@ -142,7 +142,8 @@ final class File_Sync(session: Headless.Session) {
         "errors_total" -> failed.length,
         "errors" -> errors,
         "running" -> running.take(File_Sync.MAX_ERRORS).map(c =>
-          JSON.Object("line" -> line(c), "kind" -> c.span.name): JSON.T),
+          (JSON.Object("line" -> line(c), "kind" -> c.span.name) ++
+            Running_Clock.json(session, state, version, c)): JSON.T),
         "commands_left" ->
           commands.takeWhile(p => !File_Sync.is_cancelled(state, version, p._1))
             .count(p => p._2 == "running" || p._2 == "unprocessed"),

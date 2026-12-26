@@ -85,8 +85,12 @@ def test_imported_files_are_shown_with_their_errors_and_unfinished_ones_are_note
          "errors": [{"line": 7, "kind": "by", "text": "Failed"}]}]
     assert "imported_files_note" not in result
     _attach_imported_files(result, [{"file": "/p/C.thy", "status": "running", "commands_left": 3,
-                                     "running": [{"line": 9, "kind": "apply"}]}])
-    assert result["imported_files"][0]["running"] == [{"line": 9, "kind": "apply"}]
+                                     "running": [{"line": 9, "kind": "apply", "running_for_s": 0.4},
+                                                 {"line": 12, "kind": "by"}]}])
+    assert result["imported_files"][0]["running"] == [
+        {"line": 9, "kind": "apply", "running_for_s": 0.4},
+        {"line": 12, "kind": "by", "running_for_s": None}]  # start not known
+    assert "running_for_s is the time since the command itself" in result["imported_files_note"]
     assert "still being checked" in result["imported_files_note"]
 
 
