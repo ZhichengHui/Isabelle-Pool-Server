@@ -38,6 +38,7 @@ final class File_Sync(session: Headless.Session) {
   def update(path: Path): Document.Node.Name = {
     val node = file_node(path)
     val deps = resources.dependencies(session.conditions, List(node -> Position.none)).check_errors
+    File_Sync.check_acyclic(deps.entries)
     val names = deps.theories
     resources.load_theories(session, id, names, deps.loaded_files,
       unicode_symbols = false, progress = new Progress)
@@ -122,7 +123,7 @@ final class File_Sync(session: Headless.Session) {
     val failed = having("failed")
     val running = having("running")
     val sorry = commands.collect {
-      case (c, "ok") if c.span.name == "sorry" || c.span.name == "oops" => line(c) }
+      case (c, "ok") if Proof_Facts.is_unproved(c) => line(c) }
     val status =
       if (failed.nonEmpty) "failed"
       else if (running.nonEmpty) "running"
@@ -226,6 +227,23 @@ object File_Sync {
       held = if (settled) held + 1 else 0
     }
     held >= 2
+  }
+
+  /** ERROR for theories that import themselves, directly or over others. Isabelle's `dependencies`
+   *  lets them pass, and the prover then never runs their commands: nothing to wait for. */
+  def check_acyclic(theories: List[Resources.Thy]): Unit = {
+    val imports = theories.map(thy => thy.name -> thy.imports.map(_._1)).toMap
+    var done = Set.empty[Document.Node.Name]
+    def visit(name: Document.Node.Name, importers: List[Document.Node.Name]): Unit =
+      if (importers.contains(name)) {
+        val cycle = name :: (name :: importers.takeWhile(_ != name)).reverse
+        error("Cyclic imports: " + cycle.map(n => quote(n.node)).mkString(" imports "))
+      }
+      else if (!done(name)) {
+        imports.getOrElse(name, Nil).foreach(visit(_, name :: importers))
+        done += name
+      }
+    theories.foreach(thy => visit(thy.name, Nil))
   }
 
   /** Empty a node and stop requiring it. */

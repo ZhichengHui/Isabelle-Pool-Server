@@ -50,7 +50,7 @@ async def isabelle_open(
     """Bind a .thy file to a proof session (auto-created on first tool use with
     defaults — call explicitly to choose a task group / heap).
 
-    task_group: heap-pool group (default 'default'). heap_session: name of a
+    task_group: heap-pool group (default @TASK_GROUP@). heap_session: name of a
     READY heap (build one first with isabelle_build_heap) whose theories the
     file imports qualified (e.g. `imports "MySession.Bar"`). The file is synced
     immediately; the response carries the initial report summary. On a file that
@@ -63,11 +63,11 @@ async def isabelle_open(
     moved, binding.moved = binding.moved, None
     return _attach_still_running(_j({
         **({"moved": moved} if moved else {}),
+        **check_state.summary(binding.verdict),
         "opened": binding.file_path,
         "task_group": binding.task_group,
         "heap_session": binding.heap_session,
         "synced": reloaded,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "commands": len(rep.get("commands", []) or []),
         "error": rep.get("error"),
@@ -89,13 +89,13 @@ async def isabelle_close(file_path: str, destroy: bool = False) -> str:
 @tool()
 async def isabelle_sync(file_path: str) -> str:
     """Force a disk → session re-sync check. Normally implicit: every file-scoped
-    tool syncs before answering. Returns whether a reload happened and the
-    resulting report summary."""
+    tool syncs before answering. Returns the `state` of the file (as
+    isabelle_diagnostic_messages) and whether a reload happened."""
     binding, reloaded = await _bound_synced(file_path)
     rep = binding.last_report or {}
     return _attach_still_running(_j({
+        **check_state.summary(binding.verdict),
         "synced": reloaded,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "error": rep.get("error"),
         "stuck_line": rep.get("timed_out") and rep.get("commands") and
@@ -121,15 +121,11 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
 
     severity: 'error' | 'warning' | None (both).
 
-    Read `state` first. `clean`: everything was checked without an error; `errors`: everything was
-    checked and there are errors, in this file or in an imported one; `still checking`: not
-    finished, so there is no result yet, also when no message is listed: `state_detail` says what
-    it waits for (file, line, seconds, commands left); call again.
+    Read `state` first. @STATES@
 
-    used_sorry is true iff a `sorry` (or `oops`) command of the file was executed — it
-    covers the whole file, also when the last edit re-checked only the end of it. `success`
-    also needs every theory imported from source to be free of errors; `imported_files` lists
-    those with errors, unfinished commands or a `sorry` (severity does not filter it). A
+    A file is proved only when `state` is `clean` (`success` says the same). used_sorry is true iff
+    a `sorry` or `oops` of the file was executed; `imported_files` lists the theories imported from
+    source with errors, unfinished commands or a `sorry` (severity does not filter it). A
     `sorry` in a comment, or in a proof that was not reached, does not count. Automation
     that emits long warnings (such as `crush_base`) makes the full list long: pass
     severity='error' to read only the errors.
@@ -158,9 +154,8 @@ async def isabelle_diagnostic_messages(file_path: str, severity: Optional[str] =
                 "text": msg.get("text"),
             })
     result: Dict[str, Any] = {
-        **check_state.summary(binding),
+        **check_state.summary(binding.verdict),
         "messages": out,
-        "success": rep.get("success"),
         "proof_open": rep.get("proof_open"),
         "used_sorry": _file_used_sorry(rep),
     }
@@ -370,13 +365,15 @@ async def isabelle_history(file_path: str) -> str:
         binding, lambda c, sid: c.get_history(sid, lease_id=binding.lease_id)))
 
 
-@tool()
+@synced_tool()
 async def isabelle_last_report(file_path: str) -> str:
-    """The retained report of the most recent sync/verification of this file
-    (per-command status with ranges). """
-    binding = await _bound(file_path)
-    return _j(await pool.call(
-        binding, lambda c, sid: c.get_last_report(sid, lease_id=binding.lease_id)))
+    """The `state` of the file (as isabelle_diagnostic_messages) and the report
+    behind it: every command with its status and range. """
+    binding, _ = await _bound_synced(file_path)
+    kept = await pool.call(
+        binding, lambda c, sid: c.get_last_report(sid, lease_id=binding.lease_id))
+    state = check_state.summary(binding.verdict)
+    return _j({**state, **kept, "report": {**(kept.get("report") or {}), "success": state["success"]}})
 
 
 # ------------------------------------------------------------ scratch execution
@@ -392,7 +389,9 @@ async def isabelle_run_code(
     any file session). A chunk starting with `theory` is treated as a full .thy
     source; anything else runs as the body of a scratch theory importing
     `imports` (default ["Main"]). heap_session runs it in that heap's import
-    context. Returns {success, output, error, failed commands}."""
+    context. Returns {state, success, output, error, failed commands}: `state` as
+    isabelle_diagnostic_messages gives it, `clean` only when nothing below the
+    snippet was made without a proof. A full source must end with `end`."""
     c = await pool.client()
     if imports:
         # An explicit list goes through the same server parse as a header, so
@@ -422,7 +421,7 @@ async def isabelle_run_code(
             if cmd.get("status") in ("failed", "running")
         ]
         out = {
-            "success": result.get("success"),
+            **check_state.summary(result),
             "output": result.get("output"),
             "error": result.get("error"),
             "proof_open": rep.get("proof_open"),
@@ -469,12 +468,14 @@ async def isabelle_build_heap(
     """Build (or rebuild) the verified heap for a project dir (its top-level
     .thy files, or a session of its ROOT) under a task group — `isabelle build
     -b`; build passing IS the verification gate. The build runs on the server;
-    this call returns within a minute with `state`: building | queued (call it
-    again with the same arguments to go on waiting for the SAME build; nothing
-    is started twice), built, or failed (`error`: every error line). While it
-    runs: `elapsed_s`, the `theory` it works on, `build_log_tail`,
+    this call answers within a minute. While `state` is `building` or `queued`,
+    go on with other work and call it again later with the same arguments (it is
+    the SAME build; nothing is started twice). Else it is built, or failed
+    (`error`: every error line). While it runs: `elapsed_s`, the `theory` it works on, `build_log_tail`,
     `time_limit_s`. isabelle_cancel_build stops it. Then open files with
     isabelle_open(file_path, task_group=..., heap_session=<name>).
+    Never set quick_and_dirty or skip_proofs, and leave no `sorry` in it: no file
+    on such a heap becomes `clean`.
     A session name can belong to one heap only: replace=True takes it from an
     older heap of the same task group (built from another directory).
     A build without room on the disk is refused, or fails, with the heaps that

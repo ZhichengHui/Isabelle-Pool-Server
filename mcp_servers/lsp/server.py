@@ -30,6 +30,8 @@ Key capabilities:
 - Incremental checking: isabelle_open binds a file once; after an edit, isabelle_diagnostic_messages, \
 isabelle_goal and isabelle_proof_state re-check only from the first changed command on, which is much \
 faster than a batch build of the whole theory.
+- A file is proved only when `state` is `clean` (isabelle_diagnostic_messages); every other state says \
+in state_detail why not and which call helps.
 - Trying proofs without editing the file: isabelle_multi_attempt checks several candidate proofs at \
 one line in parallel in the file's own session (from the proof state at that line, without \
 re-checking the file), each with its own time limit (default: the server's step time limit, else 30 s).
@@ -39,10 +41,11 @@ isabelle_fill_sorries runs it on every sorry of the file in the background.
 then, the result carries still_running with their lines. A file that is not open after \
 {opening.limit():.0f} s is answered with still_opening and what it waits for: call again.
 - Step time limit (when the server has one): a command of the file that runs longer is stopped and \
-reported failed (error_kind step_timeout, with its line); it is not run again until it or the text \
-before it changes. Replace such a step like a failed one.
-- Heaps: isabelle_build_heap answers within a minute; while its state is building or queued, call it \
-again to go on waiting; isabelle_cancel_build stops it. When imported files were checked again without \
+reported failed (error_kind step_timeout, with its line). It runs again, up to the limit, after every \
+change of the file: replace such a step at once, like a failed one.
+- Heaps: isabelle_build_heap answers within a minute. While its `state` is `building` or `queued`, go on \
+with other work and call it again later; isabelle_cancel_build stops it. Never build a heap with \
+quick_and_dirty, skip_proofs or a `sorry` in it: no file on it becomes `clean`. When imported files were checked again without \
 a change, heap_note names them and the call that ends it: make that call. isabelle_open with another \
 heap_session moves an open file. isabelle_heap_status shows the size of the heaps and the free disk \
 space; isabelle_delete_heap frees the space of a heap that nothing uses.
@@ -109,15 +112,22 @@ def _answer_opening(fn: _F) -> _F:
                 "detail": f"The Isabelle Pool Server did not answer a request within "
                           f"{Config.HTTP_TIMEOUT:.0f} s ({type(e).__name__}), so there is no result: "
                           "the server or its gateway hangs or is overloaded. Try again once; if it "
-                          "happens again, tell the user."})
+                          "happens again, go on with work that needs no prover, and try again later."})
 
     return wrapper  # type: ignore[return-value]
+
+
+def _fill_doc(fn: Any) -> None:
+    """What a description says about this configuration: a docstring cannot compute it."""
+    fn.__doc__ = (fn.__doc__ or "").replace("@STATES@", check_state.STATES).replace(
+        "@TASK_GROUP@", repr(Config.DEFAULT_TASK_GROUP))
 
 
 def tool(**kw: Any) -> Callable[[_F], _F]:
     """`@mcp.tool()` + the memory guard (see TOOLS)."""
 
     def deco(fn: _F) -> _F:
+        _fill_doc(fn)
         return mcp.tool(**kw)(_guard(_answer_opening(fn)))  # type: ignore[no-any-return]
 
     return deco
@@ -137,6 +147,7 @@ def synced_tool(**kw):
     i.e. no instructions for the agent — caught by tests/test_mcp_tools_smoke.py.)"""
 
     def deco(fn):
+        _fill_doc(fn)
         fn.__doc__ = (fn.__doc__ or "").rstrip() + " " + _SYNC_NOTE
 
         @functools.wraps(fn)

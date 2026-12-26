@@ -1,88 +1,39 @@
-"""What the last check of an open file says as a whole: clean, errors, or not finished yet.
-
-An unfinished check has no messages for what it has not reached, which reads like "nothing wrong"
-or like a failure without a reason. `summary` puts the state in front of an answer and says, for
-an unfinished check, what it waits for."""
+"""The state of an open file, as the server decided it (server: services/verdict.py). Every tool takes
+it from here and none derives its own: `clean` is the only state that means proved."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
-CLEAN, ERRORS, CHECKING = "clean", "errors", "still checking"
+CLEAN, ERRORS, CHECKING, UNKNOWN = "clean", "errors", "still checking", "unknown"
 BRIEF_S = 1.0  # a check that only looks how far the prover is
-_SHOWN = 3
 _OPEN = ("running", "unprocessed")
 
+# for the tools' descriptions
+STATES = """`clean` is the only one that means
+    proved: the file as it is on disk now, with everything it imports and its heap, was checked to
+    its final `end` without an error, and nothing was left out or made without a proof (`sorry`,
+    quick_and_dirty, skip_proofs). `errors`: checked, and there are errors, in this file or in an
+    imported one; `incomplete`: no errors, but a proof or the final `end` is missing, here or in
+    something below; `outdated`: a file or the heap changed, so the result is not about the present
+    text; `still checking`: not finished, so there is no result yet, also when no message is listed;
+    `unknown`: the server could not find out. `state_detail` says why and which call helps."""
 
-def _part(name: str, running: List[str], left: int) -> str:
-    more = f" and {len(running) - _SHOWN} more" if running[_SHOWN:] else ""
-    what = f"running: {', '.join(running[:_SHOWN])}{more}; " if running else ""
-    return f"{name} ({what}{left} command{'' if left == 1 else 's'} left)"
 
-
-def unfinished(binding: Any) -> Optional[str]:
-    """What the last check did not finish, imported files first (the file waits for them):
-    "/p/A.thy (running: line 7 `by` for 40 s; 12 commands left), ..."; None when it finished."""
-    rep = binding.last_report or {}
-    if not rep.get("timed_out"):
-        return None
-    if rep.get("error") and not rep.get("commands"):  # nothing read yet: the server says why
-        return f"{binding.file_path} ({rep['error']})"
-
-    def running(cmd: Dict[str, Any]) -> str:
-        seconds = cmd.get("running_for_s")  # None: the server does not know the start
-        since = "" if seconds is None else f" for {seconds:.0f} s"
-        return f"line {cmd.get('line')} `{cmd.get('kind')}`{since}"
-
-    parts = []
-    imports = [e for e in rep.get("imports") or [] if e.get("commands_left")]
-    imports.sort(key=lambda e: not e.get("running"))
-    for e in imports[:_SHOWN]:
-        parts.append(_part(str(e.get("file")), [
-            running(c) for c in e.get("running") or []
-        ], e["commands_left"]))
-    if imports[_SHOWN:]:
-        parts.append(f"{len(imports) - _SHOWN} more imported files")
-    own = [c for c in rep.get("commands") or [] if c.get("status") in _OPEN]
-    if own or not parts:
-        parts.append(_part(binding.file_path, [
-            running(c) for c in own if c.get("status") == "running"
-        ], len(own)))
-    return ", ".join(parts)
+def summary(checked: Dict[str, Any]) -> Dict[str, Any]:
+    """`state`, `state_detail` and `success`, the first fields of an answer about the whole file.
+    `checked`: the server's answer to a load, or a file's `verdict` (FileBinding)."""
+    state = checked.get("state")
+    detail = checked.get("state_detail")
+    if state is None:
+        state, detail = UNKNOWN, "The server gave no state for this check: call again."
+    return {"state": state, **({"state_detail": detail} if detail else {}), "success": state == CLEAN}
 
 
 def blocks_queries(binding: Any) -> Optional[str]:
-    """`unfinished`, when a command of the file itself is among it: a query runs after all of them.
-    With only a proof of an imported file left (checked in parallel), the query can run: None."""
-    rep = binding.last_report or {}
-    own = rep.get("commands") or []
+    """What the last check did not finish, when a command of the file itself is among it: a query runs
+    after all of them. With only a proof of an imported file left (checked in parallel), the query
+    can run: None."""
+    own = (binding.last_report or {}).get("commands") or []
     if own and not any(c.get("status") in _OPEN for c in own):
         return None
-    return unfinished(binding)
-
-
-def _errors(rep: Dict[str, Any]) -> Tuple[int, int]:
-    """Failed commands in the file, and in the files it imports."""
-    return (sum(1 for c in rep.get("commands") or [] if c.get("status") == "failed"),
-            sum(e.get("errors_total") or 0 for e in rep.get("imports") or []))
-
-
-def summary(binding: Any) -> Dict[str, Any]:
-    """`state` and `state_detail`, the first fields of an answer about the whole file."""
-    rep = binding.last_report or {}
-    own, imported = _errors(rep)
-    found = f"{own} failed command(s) in this file, {imported} in imported files"
-    if not rep:
-        return {"state": CHECKING, "state_detail": "There is no check of this file yet: call again."}
-    waiting = unfinished(binding)
-    if waiting:
-        so_far = f"Errors so far: {found}" if own or imported else "No errors so far"
-        return {"state": CHECKING, "state_detail": (
-            f"The check is not finished; it waits for {waiting}. {so_far}. This is not a result: it "
-            "goes on in the background, call again to continue.")}
-    if rep.get("success") and not own and not imported:
-        return {"state": CLEAN}
-    if own or imported:
-        return {"state": ERRORS, "state_detail": f"The check is finished: {found}."}
-    return {"state": ERRORS, "state_detail": (
-        rep.get("error") or ("The check is finished, but a proof is still open at the end of the file."
-                             if rep.get("proof_open") else "The check is finished without success."))}
+    return binding.verdict.get("waits_for")

@@ -12,7 +12,7 @@ Load a tool with ToolSearch when a rule calls for it; its description says how t
 | Tool | Use it to |
 |---|---|
 | `isabelle_open` | bind the file to an Isabelle session (once per file) |
-| `isabelle_diagnostic_messages` | re-check the file after an edit: `state` first (`still checking` is not a result), then errors, warnings, `still_running` |
+| `isabelle_diagnostic_messages` | re-check the file after an edit: `state` first (only `clean` means proved; `state_detail` says why it is not), then errors, warnings, `still_running` |
 | `isabelle_goal` | read the goals before and after the command at a line |
 | `isabelle_multi_attempt` | test candidate steps at a line in the file's own session, from the proof state there and without changing the file; reports for each a `verdict` and the goals it leaves |
 | `isabelle_sledgehammer` | search a proof of a goal with external provers |
@@ -29,7 +29,8 @@ server builds no heap on its own: which theories go into a heap is your decision
 - Decide for the short term. A theory you will not change during your next several checks belongs
   in the heap, even if you expect to change it later: every session you start until then is spared
   checking it again. Give the heap's theories their own directory with a ROOT file, build it with
-  `isabelle_build_heap`, import them qualified (`"<Session>.<Theory>"`), and open the files that use
+  `isabelle_build_heap` (it answers within a minute; while `state` is `building` or `queued`, go on
+  with other work and call it again later), import them qualified (`"<Session>.<Theory>"`), and open the files that use
   them on it (`heap_session`).
 - Keep only the theories you are changing now, or are about to change, out of the heap. They are
   checked in the file's session, where an edit re-checks only what follows it.
@@ -79,10 +80,13 @@ server builds no heap on its own: which theories go into a heap is your decision
    exceeds the limit, replace the step at the smallest listed line with a tested alternative or
    `sorry` and check again, before anything else. A command the server stopped (its error says the
    step time limit or the memory guard stopped it) and a candidate with `cancelled_memory` are
-   failed steps: replace them like any failed step, never retry them unchanged; a stopped command
-   is not run again until it or the text before it changes.
-6. The proof is done when `isabelle_diagnostic_messages` reports `state: clean`, no errors and no `still_running`
-   and `grep` finds no `sorry` in the file. Then run the task's batch build once, saving its output
+   failed steps: replace them like any failed step, never retry them unchanged. A stopped command
+   runs again, up to the limit, after every change of the file: replace it at once.
+6. A proof is done when `isabelle_diagnostic_messages` reports `state: clean`, and only then: the file
+   on disk and everything it imports, heaps included, was checked to its final `end` without an
+   error, and nothing was left out or made without a proof. With any other `state`, do what
+   `state_detail` says. Never build a heap with `quick_and_dirty` or `skip_proofs`, and put no
+   theory with a `sorry` into one: no file on it becomes `clean`. Then run the task's batch build once, saving its output
    with `tee`. Use a batch build only for this final check and, when a change reaches many theories,
    to list all their errors at once (then fix them all before building again); never to test a single
    change. Read the log of the build you started. The batch build reports errors but not the output of commands such as

@@ -26,6 +26,7 @@ class FileBinding:
     heap_session: Optional[str] = None
     cached_text: Optional[str] = None
     last_report: Optional[Dict[str, Any]] = None
+    verdict: Dict[str, Any] = field(default_factory=dict)  # the server's, of the last check (check_state.py)
     # the server's step time limit (s) from its last load_document answer; None = no limit.
     # With a limit, the server stops a command that runs longer and reports it failed.
     step_time_limit_s: Optional[float] = None

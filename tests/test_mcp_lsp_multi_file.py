@@ -10,6 +10,8 @@ import concurrent.futures
 import json
 import uuid
 
+import pytest
+
 from mcp_servers.lsp import multi_file
 from mcp_servers.lsp.config import Config
 from mcp_servers.lsp.pool import FileBinding, LspPool
@@ -56,7 +58,7 @@ def _report(success, imports=()):
 
 def test_the_backend_syncs_the_file_and_the_import_error_makes_the_check_fail():
     session, raw = _session(_report(False, [BAD_IMPORT]))
-    out = session.load_document(TEXT, report=True, master_dir="/p", timeout=30, from_disk=True)
+    out = session.load_document(TEXT, report=True, master_dir="/p", file_path="/p/A.thy", timeout=30, from_disk=True)
     assert out.success is False
     assert [c for c in raw.calls if c != "reset"] == [("/p/A.thy", 30000, False)]
     assert session.last_chunk_report["report"]["imports"][0]["file"] == "/p/B.thy"
@@ -64,17 +66,28 @@ def test_the_backend_syncs_the_file_and_the_import_error_makes_the_check_fail():
 
 def test_a_file_synced_from_disk_is_synced_again_without_a_reset():
     session, raw = _session(_report(True))
-    session.load_document(TEXT, report=True, master_dir="/p", timeout=30, from_disk=True)
+    session.load_document(TEXT, report=True, master_dir="/p", file_path="/p/A.thy", timeout=30, from_disk=True)
     raw.calls.clear()
-    out = session.load_document(TEXT, report=True, master_dir="/p", timeout=30)
+    out = session.load_document(TEXT, report=True, master_dir="/p", file_path="/p/A.thy", timeout=30)
     assert out.success is True and raw.calls == [("/p/A.thy", 30000, False)]
 
 
 def test_a_text_load_is_not_read_from_disk():
     session, _ = _session(_report(True))
-    assert session._file_to_sync(TEXT, None, None, True, "/p", False) is None
-    assert session._file_to_sync(TEXT, None, ["Main"], True, "/p", True) is None
-    assert session._file_to_sync(TEXT, None, None, True, None, True) is None
+    assert session._file_to_sync(None, True, "/p/A.thy", False) is None
+    assert session._file_to_sync(["Main"], True, "/p/A.thy", True) is None
+    assert session._file_to_sync(None, True, None, True) is None
+
+
+@pytest.mark.parametrize("from_disk", [True, False])
+def test_a_header_that_names_another_theory_is_an_error_and_no_other_file_is_read(from_disk):
+    """/p/B.thy says `theory A`: /p/A.thy was checked, and its result shown for B.thy."""
+    session, raw = _session(_report(True))
+    out = session.load_document(TEXT, report=True, master_dir="/p", file_path="/p/B.thy", timeout=30,
+                                from_disk=from_disk)
+    assert out.success is False and "/p/B.thy" in out.error and "theory A" in out.error
+    assert not [c for c in raw.calls if c != "reset"]
+    assert session.last_chunk_report["report"]["error"] == out.error
 
 
 def test_imported_files_are_shown_with_their_errors_and_unfinished_ones_are_noted():

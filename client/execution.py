@@ -98,6 +98,10 @@ class ExecutionMixin(ClientBase):
         ``verify_chunk`` has run yet (or ``load_document`` cleared it)."""
         return await self._get_json(f"{BASE_URL}/{session_id}/last_report", lease_id=lease_id)
 
+    async def get_verdict(self, session_id: str, *, lease_id: str | None = None) -> dict[str, Any]:
+        """The verdict on the last ``load_document(report=True)``, for the files as they are now."""
+        return await self._get_json(f"{BASE_URL}/{session_id}/verdict", lease_id=lease_id)
+
     async def load_document(  # pylint: disable=too-many-arguments
         self,
         session_id: str,
@@ -111,6 +115,7 @@ class ExecutionMixin(ClientBase):
         master_dir: str | None = None,
         keep_on_timeout: bool = False,
         from_disk: bool = False,
+        file_path: str | None = None,
     ) -> dict[str, Any]:
         """Replace the session's whole document with ``text`` (file-sync primitive).
 
@@ -129,11 +134,16 @@ class ExecutionMixin(ClientBase):
         text comes from: the server resolves the text's bare-name imports against
         it, as ``isabelle build`` does (the server must see the same disk).
 
-        ``from_disk`` (with ``report`` and ``master_dir``): the server reads the file and every
+        ``file_path`` (absolute path, optional) is that file itself: its header must have the
+        name of the file, and the answer's verdict is about it.
+
+        ``from_disk`` (with ``report`` and ``file_path``): the server reads the file and every
         theory it imports from disk into one document and checks only what changed in any
         of them; the report then covers the imported files too (``imports``).
 
-        Returns ``{success, theory, output, error, execution_time, report}``.
+        Returns ``{success, theory, output, error, execution_time, report}``, with ``report``
+        also the verdict on the file: ``state`` (``clean`` is the only one that means proved),
+        ``state_detail``, ``waits_for`` and ``heap_changed``; :meth:`get_verdict` asks it anew.
         """
         budget = timeout if timeout is not None else self.timeout
         body = {"text": text, "thy_name": thy_name, "imports": imports,
@@ -144,6 +154,8 @@ class ExecutionMixin(ClientBase):
             body["keep_on_timeout"] = True
         if from_disk:
             body["from_disk"] = True
+        if file_path:
+            body["file_path"] = file_path
         response = await self._request(
             "PUT",
             f"{BASE_URL}/{session_id}/document",

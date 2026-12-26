@@ -274,9 +274,12 @@ class HeapBuilds:
         reason = heap_freshness.check(entry)
         entry["status"] = STALE if reason else READY
         out.update(entry, state="stale" if reason else "built")
+        left_out = heap_freshness.without_proof(entry)
+        note = (f" But something in it has no proof ({left_out}), so no file on it becomes `clean`: "
+                f"repair that and build again: {again}." if left_out else "")
         out["message"] = (
             f"Not usable: {reason}. Undo the change or build again: {again}" if reason else
-            f"Built. Open files on it with isabelle_open(file_path=..., "
+            f"Built.{note} Open files on it with isabelle_open(file_path=..., "
             f"task_group={entry['task_group']!r}, heap_session={entry['session_name']!r})")
         return out
 
@@ -300,6 +303,6 @@ class HeapBuilds:
         if out["changed_files"]:
             text += (" Files changed after this build was asked for (`changed_files`): if they belong "
                      "to the heap, cancel the build and start it again.")
-        out["message"] = (f"{text} To go on waiting for this build (it is not started again): {again}. "
+        out["message"] = (f"{text} Go on with other work and call this again later (the build is not started again): {again}. "
                           f"To stop it: {call('isabelle_cancel_build', out)}")
         return out

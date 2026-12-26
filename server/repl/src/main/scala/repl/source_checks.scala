@@ -31,23 +31,9 @@ object Source_Checks {
     def exec(command: Command): Option[Document_ID.Exec] =
       assignment.get(command.id).headOption  // the evaluation; print functions follow
 
-    var order = List.empty[Document.Node.Name]  // reversed
-    var visited = Set(file)
-    // the files imported by `name`; those of the wrapper theory count as imported by its importer
     def imports(name: Document.Node.Name): List[Document.Node.Name] =
-      version.nodes(name).thy.imports.map(_._1).flatMap(imp =>
-        if (imp == file) Nil
-        else if (imp.theory_base_name == wrapper) imports(imp)
-        else if (version.nodes(imp).commands.isEmpty) Nil  // in the image
-        else List(imp)).distinct
-    def visit(name: Document.Node.Name): Unit =
-      if (!visited(name)) {
-        visited += name
-        imports(name).foreach(visit)
-        order ::= name
-      }
-    imports(file).foreach(visit)
-    val names = order.reverse
+      Proof_Facts.imports(version, name, file, wrapper)
+    val names = Proof_Facts.imported(version, file, wrapper)
 
     val evals =
       for { name <- names; id <- commands(name).lastOption.flatMap(exec) } yield (name.node, id)
@@ -72,7 +58,7 @@ object Source_Checks {
         digests += name -> SHA1.digest(source + direct.flatMap(digests.get).mkString("\n", "\n", "")).toString
         val checked = status(name)
         val clean = checked.forall { case (c, s) =>
-          s == "ok" && c.span.name != "sorry" && c.span.name != "oops" }
+          s == "ok" && !Proof_Facts.is_unproved(c) }
         JSON.Object(
           "file" -> name.node,
           "theory" -> name.theory,

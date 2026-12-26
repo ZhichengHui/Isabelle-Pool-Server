@@ -13,6 +13,7 @@ from server.app.core import metrics
 from server.app.errors import GatewayUnavailable, PoolExhausted, SessionBusyError, SessionError, SessionNotFound, SessionStartError, SessionStartTimeout, prover_message, raise_if_image_not_current, raise_if_imports_not_finished
 from server.app.services.backend_reaper import BackendReaperMixin
 from server.app.services.heap_advice import undefined_session_hint
+from server.app.services.heap_changes import outdated
 from server.app.services.memory_monitor import MemoryMonitor
 from server.app.services.fill_sorries import FillJobMixin
 from server.app.services.memory_policy import MemoryPolicyMixin
@@ -20,7 +21,6 @@ from server.app.services.session import SessionStatus, _Isabelle_Session
 from server.app.services.session_memory import MemoryAwareSession
 from server.app.services.sledgehammer_slots import SledgehammerSlots
 from server.app.services.threaded_backend import ThreadedBackend
-
 from pathlib import Path
 from server.app.services.build_verify import BuildVerifier
 from server.app.services.session_manager_helpers import (
@@ -441,7 +441,7 @@ class SessionManager(SessionManagerHelpersMixin, MemoryPolicyMixin, FillJobMixin
                 continue
             if session.leased:
                 continue
-            if session.dependency_key != target_key:
+            if session.dependency_key != target_key or outdated(session):
                 continue
             if not reuse_dirty and len(session.command_history) > 0:
                 continue

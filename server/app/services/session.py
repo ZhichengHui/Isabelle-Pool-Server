@@ -31,6 +31,7 @@ from .internal_models import (
 from .report_parsing import interpret_report
 from .session_files import FileSyncMixin
 from .session_reset import reset_for_load
+from .verdict import Checked, digest
 from .theory_chunks import preview_text
 from .theory_parsing import build_theory_header, parse_theory_header
 
@@ -74,6 +75,7 @@ class _Isabelle_Session(FileSyncMixin):
         self._loaded_text: Optional[str] = None
         # The file synced from disk with its imports (_sync_file), if that is the document.
         self._synced_file: Optional[str] = None
+        self.checked: Optional[Checked] = None  # what last_chunk_report is about (verdict.py)
         # Directory the entered theory's document comes from (None: unknown).
         self._master_dir: Optional[str] = None
         # Free-form observability label (e.g. the file path a file-synced
@@ -446,8 +448,8 @@ class _Isabelle_Session(FileSyncMixin):
                       imports: Optional[List[str]] = None,
                       timeout: float = Timeouts.COMMAND_DEFAULT,
                       report: bool = False, master_dir: Optional[str] = None,
-                      keep_on_timeout: bool = False,
-                      from_disk: bool = False) -> SmallStepExecuteResult:
+                      keep_on_timeout: bool = False, from_disk: bool = False,
+                      file_path: Optional[str] = None) -> SmallStepExecuteResult:
         """Replace the session's whole document with ``text`` (the file-sync primitive).
 
         Two paths. The RESET path (always used for a first load, for
@@ -478,9 +480,10 @@ class _Isabelle_Session(FileSyncMixin):
         runaway commands; the incremental path keeps the replace (no single
         insert to discard) and reports timed_out.
 
-        With ``from_disk=True`` the document is the file ``<master_dir>/<name>.thy`` on disk
-        together with the files it imports (``_sync_file``); ``text`` is only what the client
-        read. A session that synced a file this way keeps doing so for later loads of it.
+        ``file_path``: the file the text comes from; its header must name the file. With
+        ``from_disk=True`` the document is that file on disk together with the files it imports
+        (``_sync_file``); ``text`` is only what the client read. A session that synced a file
+        this way keeps doing so for later loads of it.
         """
         self.update_activity()
         self._acquire_request()
@@ -493,8 +496,13 @@ class _Isabelle_Session(FileSyncMixin):
                 )
                 sync_used = False
                 try:
-                    synced = self._file_to_sync(text, thy_name, imports, report, master_dir, from_disk)
-                    if synced is not None:
+                    synced = self._file_to_sync(imports, report, file_path, from_disk)
+                    self.checked = Checked(file_path, digest(text), synced is not None, imports is None)
+                    wrong = self._refuse_wrong_name(text, file_path, timeout)
+                    if wrong is not None:
+                        success, error_message, output, sync_used = False, wrong, "", True
+                        execution_time = time.time() - start_time
+                    elif synced is not None:
                         if self._synced_file != synced:
                             reset_for_load(self, timeout)
                         self.entered_thy = os.path.basename(synced)[:-len(".thy")]

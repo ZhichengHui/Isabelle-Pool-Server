@@ -14,7 +14,7 @@ from mcp_servers.lsp.idle_release import release_once
 from mcp_servers.lsp.pool import FileBinding, LspPool, canonical_path
 from mcp_servers.lsp.sibling_imports import sibling_imports
 from server.app.errors import prover_message
-from server.app.services import heap_advice, image_select
+from server.app.services import heap_advice, image_select, verdict
 from tests.test_image_select import heaps  # noqa: F401  (fixture: images Lib, Big on HOL)
 
 # ------------------------------------------------------------------ P1: the prover's own text
@@ -164,7 +164,8 @@ class _Server:
 
     async def load_document(self, _sid, _text, *, timeout, **_k):
         self.checks.append(timeout)
-        return {"report": self.report, "step_time_limit_s": 30}
+        from tests.test_mcp_lsp_server import server_verdict
+        return {"report": self.report, "step_time_limit_s": 30, **server_verdict(self.report, path=self.file)}
 
     async def diagnostic(self, _sid, command, timeout=None, **_k):
         self.queries.append((command, timeout))
@@ -247,7 +248,7 @@ def test_a_file_whose_imports_are_still_loading_says_so(ips):
 def test_the_seconds_of_a_running_command_are_the_ones_of_the_server():
     entry = {**IMPORT_RUNS["imports"][0], "running": [{"line": 12, "kind": "by", "running_for_s": 95.2}]}
     b = FileBinding("/p/A.thy", "s", "l", "g", last_report={**IMPORT_RUNS, "imports": [entry]})
-    assert "line 12 `by` for 95 s;" in check_state.unfinished(b)
+    assert "line 12 `by` for 95 s;" in verdict.unfinished(b.last_report, b.file_path)
 
 
 def test_a_query_answers_at_once_while_something_is_unfinished(ips):

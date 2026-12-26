@@ -241,6 +241,9 @@ class Repl_Session(session_manager: Session_Manager, initial_thys: List[String] 
   def checked_nodes: List[Document.Node.Name] =
     file_sync.map(_.nodes).filter(_.nonEmpty).getOrElse(shown_node.toList)
 
+  /** Whether the current theory is a file synced from disk. */
+  def is_synced: Boolean = file_sync.exists(_.shown.isDefined)
+
   /** The file being shown, also while it is being synced (`current_thy_info` is empty then). */
   def shown_node: Option[Document.Node.Name] =
     file_sync.flatMap(_.shown).orElse(current_thy_info.map(_ => current_thy_node_name))

@@ -52,14 +52,14 @@ MEMORY_CANCEL_TEXT = (
 
 STEP_TIMEOUT_TEXT = (
     "stopped by the server's step time limit: this command ran longer than {limit:.0f} s "
-    "(error_kind=step_timeout). It is not run again while it and the text before it are "
-    "unchanged: replace it (a simpler method, a smaller step, or sorry)."
+    "(error_kind=step_timeout). It runs again, up to the limit, after every change of the file: "
+    "replace it now (a simpler method, a smaller step, or sorry)."
 )
 IMPORT_STEP_TIMEOUT_TEXT = (
     "stopped by the server's step time limit for imported files: the command at line {line} of "
-    "{file} ran longer than {limit:.0f} s (error_kind=step_timeout). It is not run again while "
-    "it and the text before it are unchanged: replace it in that file (a simpler method, a "
-    "smaller step, or sorry)."
+    "{file} ran longer than {limit:.0f} s (error_kind=step_timeout). It runs again, up to "
+    "the limit, after every change: replace it now in that file (a simpler method, a smaller "
+    "step, or sorry)."
 )
 ERROR_KIND_STEP_TIMEOUT = "step_timeout"
 

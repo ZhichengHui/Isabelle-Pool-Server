@@ -30,8 +30,9 @@ async def new_session(pool, binding) -> None:
     fresh = await pool._create_binding(
         binding.file_path, binding.task_group, binding.heap_session, None, release_old=False)
     await pool._safe_destroy(binding)
-    for name in ("session_id", "lease_id", "context"):
+    for name in ("session_id", "lease_id", "context", "import_files", "import_state", "import_digest"):
         setattr(binding, name, getattr(fresh, name))
+    binding.cached_text = None
     async with pool._bindings_lock:
         pool._bindings[binding.file_path] = binding
 
@@ -68,15 +69,13 @@ async def follow(pool, binding, task_group: Optional[str], heap_session: Optiona
 
 
 async def refresh(pool, binding) -> None:
-    """Before a check: note the heap's changed files; move to the rebuilt heap when there is one."""
+    """Before a check: move to the rebuilt heap when there is one."""
     state = await _changes(pool, binding.session_id, binding.lease_id)
     if state and state.get("rebuilt"):
         try:
             await new_session(pool, binding)
-            binding.cached_text = state = None
         except httpx.HTTPStatusError:  # e.g. the build is just finishing: the next check retries
             pass
-    binding.heap_outdated = state
 
 
 async def fresh_scratch(pool, key: Tuple) -> Tuple[str, str]:
@@ -93,11 +92,10 @@ async def fresh_scratch(pool, key: Tuple) -> Tuple[str, str]:
 
 def attach(result: Dict[str, Any], state: Dict[str, Any]) -> None:
     changed = state["changed"]
-    heaps = sorted({c["session"] for c in changed})
     result["heap_outdated"] = {
         "files": [c["file"] for c in changed],
-        "note": f"These files belong to the heap this file runs on ({', '.join(heaps)}) and were changed "
-                "after it was built. The changes are NOT in effect: this result uses the old versions. "
-                "Rebuild the heap (isabelle_build_heap, or isabelle build -b); the next check then uses "
-                "the new one.",
+        "note": "These files belong to the heap this file runs on, or to its session directories "
+                f"({', '.join(sorted({c['session'] for c in changed}))}), and were changed after it was "
+                "built. The changes are NOT in effect: this result uses the old versions. Build the heap "
+                "again (isabelle_build_heap, or isabelle build -b); the next check then uses the new one.",
     }

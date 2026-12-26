@@ -17,6 +17,7 @@ sources = \
   src/main/scala/repl/backend_memory.scala \
   src/main/scala/repl/running_clock.scala \
   src/main/scala/repl/overlay_registry.scala \
+  src/main/scala/repl/proof_facts.scala \
   src/main/scala/repl/repl_backend_gateway.scala \
   src/main/scala/repl/repl_output.scala \
   src/main/scala/repl/vector_env.scala \

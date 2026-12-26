@@ -17,6 +17,19 @@ from mcp_servers.lsp.pool import (
 )
 
 
+PROVED = {"commands": 1, "not_ok": [], "ended": True, "without_proof": [], "left_out": [], "changed": [],
+          "unproved": {"total": 0, "theorems": []}}
+SAME = {"changed": [], "rebuilt": False, "unknown": ""}
+
+
+def server_verdict(report, facts=None, heap=None, path="/p/A.thy"):
+    """What the server says about a report (its own code, as in parse_theory_header below)."""
+    from server.app.services.verdict import decide, unfinished
+    state, detail = decide(report, {**PROVED, **(facts or {})}, {**SAME, **(heap or {})}, path)
+    return {"state": state, "state_detail": detail, "waits_for": unfinished(report, path),
+            "heap_changed": (heap or {}).get("changed", [])}
+
+
 class FakeClient:
     """Stub for PoolAsyncClient — records calls, programmable 404s.
 
@@ -120,7 +133,7 @@ class FakeClient:
 
     async def load_document(self, session_id, text, thy_name=None, imports=None,
                             timeout=None, report=False, lease_id=None, master_dir=None,
-                            keep_on_timeout=False):
+                            keep_on_timeout=False, file_path=None):
         if self.fail_next_load_404:
             self.fail_next_load_404 = False
             raise httpx.HTTPStatusError(
@@ -132,9 +145,12 @@ class FakeClient:
                            "master_dir": master_dir,
                            "keep_on_timeout": keep_on_timeout})
         self.dirty.add(session_id)
-        if self.next_reports:
-            return {"success": True, "report": self.next_reports.pop(0)}
-        return {"success": True, "report": {"success": True, "commands": []}}
+        report = self.next_reports.pop(0) if self.next_reports else {"success": True, "commands": []}
+        return {"success": True, "report": report, **server_verdict(report)}
+
+    async def get_verdict(self, session_id, lease_id=None):
+        self.verdicts = getattr(self, "verdicts", 0) + 1
+        return {"state": getattr(self, "verdict_now", "clean"), "waits_for": None, "heap_changed": []}
 
     async def goals_at_line(self, session_id, line, lease_id=None):
         return {"found": True, "goals_after": ["True"]}
@@ -168,6 +184,17 @@ def test_sync_unchanged_file_no_reload(tmp_path):
     assert first is True and second is False
     assert len(pool._client.loads) == 1
     assert pool._client.loads[0]["report"] is True
+    # the text is the same, but the verdict is asked again: something below the file may have changed
+    assert pool._client.verdicts == 1
+    # a file it loads (ML_file) changed: read again on a new session, in the same call
+    pool._client.verdict_now, session = "outdated", pool._bindings[str(f)].session_id
+    assert asyncio.run(pool.sync(pool._bindings[str(f)])) is True
+    assert len(pool._client.loads) == 2 and pool._bindings[str(f)].session_id != session
+    # a changed header: the session has the imports it was started with
+    session = pool._bindings[str(f)].session_id
+    f.write_text(f.read_text().replace("imports Main", "imports Complex_Main"))
+    asyncio.run(pool.sync(pool._bindings[str(f)]))
+    assert pool._bindings[str(f)].session_id != session
 
 
 def test_sync_changed_file_reloads_once(tmp_path):

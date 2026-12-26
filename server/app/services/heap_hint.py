@@ -57,15 +57,34 @@ def _usable_heap(files: Files, heap_pool: Any, group: str) -> Optional[Tuple[Dic
 
 def _imports_to_change(names: Dict[str, str], listed: Dict[str, Any], path: str) -> str:
     """Which imports in files outside the heap must name the heap's theories: an import by path or
-    by another session's name is checked from source whatever heap the file is opened on."""
+    by another session's name is checked from source whatever heap the file is opened on. One that
+    another import brings along is better left out: a theory that the task gives (outside the
+    project) may be refused under the name of a heap."""
     now = {f["file"]: f["theory"] for f in listed["files"]}
+    direct = {f["file"]: f["imports"] for f in listed["files"]}
+
+    def below(file: str) -> Set[str]:
+        found: Set[str] = set()
+        todo = list(direct.get(file, ()))
+        while todo:
+            f = todo.pop()
+            if f not in found:
+                found.add(f)
+                todo.extend(direct.get(f, ()))
+        return found
+
     parts = []
     for importer, imports in [(path, listed["imports"])] + [
             (f["file"], f["imports"]) for f in listed["files"] if f["file"] not in names]:
+        brought = {i: a for a in imports if a in names for i in below(a)}
         change = [f'"{names[i]}" for {_base(names[i])}' for i in imports
-                  if i in names and names[i] != now[i]]
-        if change:
-            parts.append(f"in {importer} import {_listed(change)}")
+                  if i in names and names[i] != now[i] and i not in brought]
+        drop = [f"{_base(names[i])} ({_base(names[brought[i]])} imports it)" for i in imports
+                if i in names and names[i] != now[i] and i in brought]
+        if change or drop:
+            parts.append(f"in {importer} " + " and ".join(
+                (["import " + _listed(change)] if change else [])
+                + (["leave out the import of " + _listed(drop)] if drop else [])))
     return "; ".join(parts)
 
 

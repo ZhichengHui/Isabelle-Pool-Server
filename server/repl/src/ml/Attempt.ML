@@ -93,7 +93,7 @@ fun run timeout_s text state0 out =
           | SOME st'' =>
               let
                 val name = Toplevel.name_of tr;
-                val sorry = name = "sorry" orelse name = "oops";
+                val sorry = member (op =) ["sorry", "\<proof>", "oops"] name;
               in
                 state := st'';
                 if reset then report tr "failed" false (cat_lines reset_msg)

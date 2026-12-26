@@ -88,3 +88,14 @@ def test_file_context_asks_the_server_for_the_start_image(tmp_path):
     assert asyncio.run(file_context(Client("Big"), "", f))[1] == "Big"
     assert asyncio.run(file_context(Client(None), "", f))[1] in ("Lib", "HOL")
     assert asyncio.run(file_context(Client("Big"), "", f, heap_session="H"))[1] != "Big"
+
+
+def test_a_root_that_the_imports_do_not_need_is_left_out(tmp_path):
+    """C7: Isabelle refuses all directories when two sessions, also unused ones, name one directory."""
+    root, thy = _project(tmp_path)
+    (root / "ROOT").write_text('session "Other" = "HOL" +\n  theories Top\n')
+    (root / "un").mkdir()
+    (root / "un" / "ROOT").write_text(f'session "Un" = "HOL" +\n  directories "{root}"\n  theories M\n')
+    assert ps.project_context(["Un.M"], str(thy)) == ("HOL", (str(root / "un"),))
+    field, dirs = ps.project_context(["Sat_Spec.Sat_Spec"], str(thy))  # with its parents, without the rest
+    assert (field, dirs) == ("AutoCorrode", (str(root / "spec"), str(root / "urust")))

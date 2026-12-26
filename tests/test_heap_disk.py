@@ -178,3 +178,18 @@ def test_a_record_survives_a_full_disk(pool, tmp_path, monkeypatch):
     monkeypatch.setattr(type(path), "write_text", full)
     pool._persist(pool.list("g")[0])
     assert path.read_text() == before
+
+
+def test_a_failed_build_deletes_only_what_it_began(pool, tmp_path):
+    """A7: images of the last seconds that this build did not begin (its log says so) are kept."""
+    from types import SimpleNamespace
+    heaps = tmp_path / "fake_heaps"
+    root = "session Low = HOL +\n  theories L\nsession Mid = Low +\n  theories M\nsession Top = Mid +\n  theories T\n"
+    for name in ("Low", "Mid", "Top"):
+        write_image(heaps, name, [])
+    entry = {"task_group": "g", "project": str(tmp_path), "session_name": "Top", "root_text": root}
+    build = SimpleNamespace(entry=entry, started_at=0.0)
+    assert pool._after_build(build, "*** Bad session root", "bad") == "bad"
+    assert all(_image(tmp_path, n).exists() for n in ("Low", "Mid", "Top"))
+    pool._after_build(build, "Building Mid ...\nMid FAILED\n", "failed")
+    assert [_image(tmp_path, n).exists() for n in ("Low", "Mid", "Top")] == [True, False, True]

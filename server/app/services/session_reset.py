@@ -13,6 +13,7 @@ same initial theories, field and session directories — about as long as creati
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 
@@ -36,4 +37,6 @@ def reset_for_load(session: Any, timeout: float) -> bool:
             lambda: session.backend.raw.reset(), timeout=timeout
         )
     session._reset_bookkeeping()  # pylint: disable=protected-access
+    # from when on the document reads files (verdict.py)
+    session.document_since = time.time() if reset else getattr(session, "created_at", 0.0)
     return reset

@@ -252,13 +252,21 @@ class LspPool(GymClientMixin):
             await heap_state.refresh(self, binding)
             if Config.MULTI_FILE:
                 changed = await multi_file.text_changed(self, binding, text)
-            elif binding.import_files:
-                now = import_watch.state(binding.import_files)
-                if now != binding.import_state:
-                    await import_watch.refresh(self, binding, now)
+            else:
+                await multi_file.follow_imports(self, binding, text)
             if not Config.MULTI_FILE and text == binding.cached_text and not (
                     binding.last_report or {}).get("timed_out"):
-                return False
+                try:  # the text is the same; its imports, loaded files and heap may not be
+                    binding.verdict = await (await self.client()).get_verdict(
+                        binding.session_id, lease_id=binding.lease_id)
+                    self._note_verdict(binding)
+                    if binding.verdict["state"] != "outdated" or binding.heap_outdated:
+                        return False
+                    # a file that the text loads changed: read again on a new session
+                    await heap_state.new_session(self, binding)
+                except httpx.HTTPStatusError as e:
+                    if not is_not_found(e):
+                        raise  # else: evicted; loaded again below
             brief = (brief and text == binding.cached_text
                      and bool((binding.last_report or {}).get("timed_out")))
             extra = {"from_disk": True} if Config.MULTI_FILE else {}
@@ -268,7 +276,7 @@ class LspPool(GymClientMixin):
                 return c.load_document(
                     binding.session_id, text, report=True,
                     timeout=check_state.BRIEF_S if brief else Config.LOAD_TIMEOUT, lease_id=binding.lease_id,
-                    master_dir=master_dir_of(canon), keep_on_timeout=True, **extra)
+                    master_dir=master_dir_of(canon), file_path=canon, keep_on_timeout=True, **extra)
             try:
                 result = await load()
             except httpx.HTTPStatusError as e:
@@ -282,6 +290,8 @@ class LspPool(GymClientMixin):
                 binding.lease_id = fresh.lease_id
                 binding.cached_text = None
                 result = await load()
+            binding.verdict = {k: result.get(k) for k in ("state", "state_detail", "waits_for", "heap_changed")}
+            self._note_verdict(binding)
             if result.get("error_kind") == "prover_died":
                 # the session's prover is gone (killed at its memory limit): the server has
                 # discarded the session; the next call reloads the file on a new one (404 ->
@@ -298,6 +308,11 @@ class LspPool(GymClientMixin):
                     None if binding.heap_note_shown else binding.heap_note, result["heap_hint"])
                 binding.heap_note_shown = False
             return changed if Config.MULTI_FILE else True
+
+    @staticmethod
+    def _note_verdict(binding: FileBinding) -> None:
+        changed = binding.verdict.get("heap_changed")
+        binding.heap_outdated = {"changed": changed} if changed else None
 
     def running_commands(self, binding: FileBinding) -> List[Dict[str, Any]]:
         """The commands the last report shows `running`, if that load timed out:

@@ -136,6 +136,7 @@ class HeapDisk:
         when the disk was full. Returns the error to report."""
         entry = build.entry
         finished = set(re.findall(r"(?m)^Finished (\S+)", log))
+        begun = set(re.findall(r"(?m)^(?:Building|Running) (\S+)", log))
         names = [entry["session_name"], *parents(entry["root_text"], entry["session_name"])]
         for name in names[1:]:
             if name in finished:
@@ -145,8 +146,8 @@ class HeapDisk:
         now = disk()
         full = bool(_NO_SPACE.search(log + error)) or (now is not None and now["free_mb"] < _FULL_MB)
         for name in names:
-            if name not in finished:  # Isabelle removed the old ones; these are of this build
-                remove([f for f in heap_files(name) if f.stat().st_mtime >= build.started_at - 1])
+            if name in begun - finished:  # Isabelle removed the old files: these are of this build
+                remove(heap_files(name))
         if not full:
             return error
         entry["too_small_mb"] = entry.get("room_mb")

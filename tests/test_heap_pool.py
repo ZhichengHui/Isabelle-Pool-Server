@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -211,6 +212,21 @@ def test_a_second_request_joins_the_running_build(tmp_path, monkeypatch):
 
     first, second = asyncio.run(run_two())
     assert first is second and second["status"] == "ready"
+
+
+def test_a_second_request_does_not_write_the_root_of_the_running_build(tmp_path, monkeypatch):
+    """It was emptied and written again while `isabelle build` could read it."""
+    pool = _pool(tmp_path, monkeypatch)
+    proj = _project(tmp_path)
+    root_dir, *_ = pool._prepare_build("alpha", str(proj), "Hp1")
+    root = Path(root_dir) / "ROOT"
+    before = root.stat()
+    pool._prepare_build("alpha", str(proj), "Hp1")
+    after = root.stat()
+    assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
+    root.write_text("other")
+    pool._prepare_build("alpha", str(proj), "Hp1")
+    assert "session Hp1" in root.read_text() and [p.name for p in root.parent.glob("ROOT*")] == ["ROOT"]
 
 
 def test_group_isolation(tmp_path, monkeypatch):

@@ -83,6 +83,9 @@ def _pool(monkeypatch, tmp_path):
         async def release_session(self, sid, lease_id=None):
             pass
 
+        async def get_verdict(self, sid, lease_id=None):
+            return {"state": "clean"}
+
         async def load_document(self, sid, text, **kw):
             log["loaded"].append(sid)
             return {"report": {"success": True, "commands": []}}

@@ -210,7 +210,7 @@ async def isabelle_multi_attempt(
     candidate result with error memory_pressure, or a memory_reminder on the
     answer, means the prover server is short of memory — call
     isabelle_release_idle(), then retry; if the advice says the memory is
-    held by others, stop and tell the user.
+    held by others, go on with work that needs no prover, and try again later.
     """
     if not pool.is_open(file_path) and os.path.isfile(canonical_path(file_path)):
         return _j({

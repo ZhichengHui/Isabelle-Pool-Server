@@ -62,6 +62,27 @@ def _root_changed(entry: Dict[str, Any]) -> bool:
     return now.get(name) != root_entries(entry.get("root_text", "")).get(name)
 
 
+_NO_PROOF = re.compile(r"sorry|\\<proof>|(?:.*\W)?(?:quick_and_dirty|skip_proofs)(?:\W.*)?", re.S)
+
+
+def without_proof(entry: Dict[str, Any]) -> str:
+    """Where the text of the heap's own theories or its ROOT entry leaves a proof out, "" when nowhere.
+    For the answer of a build: the verdict on a file asks the kernel (Unproved.ML) instead."""
+    found = []
+    options = root_entries(entry.get("root_text", "")).get(entry["session_name"], "")
+    if re.search(r"\b(quick_and_dirty|skip_proofs)\b(?!\s*=\s*\"?false)", options):
+        found.append("quick_and_dirty or skip_proofs in its ROOT entry")
+    for f in entry.get("theory_files") or []:
+        try:
+            tokens = _tokens(Path(f["path"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        hit = next((t for t in tokens if not t.startswith(('"', "‹", "\\<open>")) and _NO_PROOF.fullmatch(t)), None)
+        if hit:
+            found.append(f"{f['path']} has {hit}")
+    return ", ".join(found[:5]) + (f" and {len(found) - 5} more" if found[5:] else "")
+
+
 def owns_image(entry: Dict[str, Any], theories: Optional[List[Dict[str, str]]] = None) -> bool:
     """The image of this name on disk was built for `entry`: there is one image file per session
     name, so a build of the same name elsewhere replaces it."""

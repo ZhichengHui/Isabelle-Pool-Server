@@ -64,7 +64,7 @@ class BackendReaperMixin:
         the server gave up on this creation meanwhile (``abandon_backend``), the
         backend that arrives late is exited here and the call fails. With
         ISABELLE_SHARED_PROVER_PER_GROUP the backend shares its task group's prover."""
-        heap_changes.record_start(tag, field)  # before the prover loads the heap
+        heap_changes.record_start(tag, field, session_dirs)  # before the prover loads the heap
         raw = self.create_raw_backend(loaded_theories, session_dirs, field, tag=tag,
                                       group=shared_group(task_group))
         with self._lock:

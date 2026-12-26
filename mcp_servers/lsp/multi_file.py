@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import List
 
-from . import heap_state
+from . import heap_state, import_watch
 from .header_context import file_context
 
 
@@ -21,6 +21,17 @@ async def text_changed(pool, binding, text: str) -> bool:
     if changed and binding.cached_text is not None:
         await follow_header(pool, binding, text)
     return changed
+
+
+async def follow_imports(pool, binding, text: str) -> None:
+    """Without MULTI_FILE: a session has the imports it was started with, so a changed header or a
+    changed imported file needs a new one."""
+    if binding.cached_text is not None and header_of(text) != header_of(binding.cached_text):
+        await heap_state.new_session(pool, binding)
+    elif binding.import_files:
+        now = import_watch.state(binding.import_files)
+        if now != binding.import_state:
+            await import_watch.refresh(pool, binding, now)
 
 
 async def follow_header(pool, binding, text: str) -> None:

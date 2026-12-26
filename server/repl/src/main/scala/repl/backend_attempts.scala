@@ -275,7 +275,7 @@ final class Attempt_Run(
           "messages" -> messages(command))
     }
     val sorry_lines = prefix.collect {
-      case (command, l, "ok") if command.span.name == "sorry" || command.span.name == "oops" => l
+      case (command, l, "ok") if Proof_Facts.is_unproved(command) => l
     }
     JSON.Format(JSON.Object(
       "fallback" -> null,

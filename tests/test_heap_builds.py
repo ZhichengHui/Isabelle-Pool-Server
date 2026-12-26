@@ -373,3 +373,19 @@ def test_a_small_heap_is_stored_without_the_sharing_pass(tmp_path, monkeypatch):
     assert out[1].startswith(before) and out[1].endswith(after)
     step = out[1][len(before):-len(after)]
     assert re.search(r"if live > \d+ then ML_Heap.share_common_data \(\) else \(\)", step), step
+
+
+def test_the_image_name_of_an_own_heap_follows_the_rules_of_heap_session(built):
+    """A2: `field` naming a stale heap of the group started a session on it."""
+    from types import SimpleNamespace
+
+    from server.app.api.v1.routes.sessions import _session_inputs
+    pool, proj, _ = built
+    request = SimpleNamespace(theories=["H.A"], field="H", task_group="g", heap_session=None, project=None,
+                              session_dirs=None)
+    by_name = _session_inputs(request, pool)
+    by_heap = _session_inputs(SimpleNamespace(**{**vars(request), "field": None, "heap_session": "H"}), pool)
+    assert by_name == by_heap
+    (proj / "A.thy").write_text("theory A imports Main begin (* 2 *) end")
+    with pytest.raises(HeapNotReady, match="stale"):
+        _session_inputs(request, pool)

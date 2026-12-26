@@ -146,6 +146,20 @@ trait Backend_File_Ops { this: ReplBackend =>
     }
   }
 
+  /** What the server's verdict on the current file needs besides its report (Proof_Facts), as JSON;
+   *  "" when no theory is shown. The search for theorems without proof waits at most `budget_ms`. */
+  def proof_facts(budget_ms: Long): String =
+    repl_session.with_current_node { (session, node) =>
+      JSON.Format(Proof_Facts.report(session, node, repl_session.wrapper_name, repl_session.is_synced,
+        unproved = repl_session.current_state_host(skip_end = true).flatMap { host =>
+          repl_session.overlay_query(host, "isabelle_pool_server_unproved_query", Nil, budget_ms) match {
+            case (true, lines, Nil) => Some(lines)
+            case (true, _, errors) => error("search for theorems without proof: " + errors.head)
+            case _ => None
+          }
+        }))
+    }.getOrElse("")
+
   /** The files the current file imports from source, when the prover has checked one of them since
    *  the last call for this prover (Source_Checks); else "". */
   def source_checks(): String =

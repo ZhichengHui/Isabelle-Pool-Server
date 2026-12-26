@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -265,7 +266,12 @@ class HeapPool(HeapBuilds, HeapImages, HeapDisk):
         root_dir, name, root_text = self._root_and_session(task_group, path, session_name)
         if root_dir != project:  # a ROOT of ours: in the state dir
             Path(root_dir).mkdir(parents=True, exist_ok=True)
-            (Path(root_dir) / "ROOT").write_text(root_text, encoding="utf-8")
+            root = Path(root_dir) / "ROOT"
+            if not root.is_file() or root.read_text(encoding="utf-8") != root_text:
+                # never half written: a running build of this heap may read it now
+                new = root.with_name(f"ROOT.{uuid.uuid4().hex}")
+                new.write_text(root_text, encoding="utf-8")
+                new.replace(root)
         return root_dir, name, root_text, heap_freshness.snapshot(path)
 
     # ---------------------------------------------------------- session gate

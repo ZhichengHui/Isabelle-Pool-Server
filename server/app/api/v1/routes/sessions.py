@@ -68,9 +68,9 @@ def _session_inputs(request, heap_pool):
         # when the client says "none" (`theories: []`): the file's own header brings them then.
         if theories is None and "theories" not in getattr(request, "model_fields_set", ()):
             theories = of_heap
-    elif field:  # a heap of the group, named by its image: Isabelle needs its directory
-        own_dir = own_heap_dirs(heap_pool, task_group).get(field)
-        session_dirs = [own_dir] if own_dir else None
+    elif field and field in own_heap_dirs(heap_pool, task_group):
+        # a heap of the group, named by its image: the same rules as for heap_session
+        _, field, session_dirs, dependency_extra = _resolve_heap_for_session(heap_pool, task_group, field, None)
     extra_dirs = getattr(request, "session_dirs", None)
     if extra_dirs:
         for d in extra_dirs:
