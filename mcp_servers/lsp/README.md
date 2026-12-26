@@ -92,7 +92,7 @@ Read-only (each syncs first):
 | `isabelle_command_at_line(file_path, line)` | The command containing `line` (+ range) |
 | `isabelle_proof_state(file_path)` | Tip subgoals / proof_finished / pending_qed |
 | `isabelle_source(file_path)` | The source as the prover sees it |
-| `isabelle_query(file_path, command, timeout_s?)` | Answers `not_finished` at once while commands of the file or its imports are unfinished; `timeout_s` (60, at most 600) limits the query itself. One read-only query command — `thm`, `term`, `prop`, `typ`, `prf`, `find_theorems`, `find_consts`, `find_*`, any `print_*` (guarded server-side; ML/IO rejected). Returns only the query's own output; runs before the file's final `end` (or after the last command if there is none), so facts of a closed `context`/locale need their qualified name |
+| `isabelle_query(file_path, query, timeout_s?)` | Answers `not_finished` at once while commands of the file or its imports are unfinished; `timeout_s` (60, at most 600) limits the query itself. One read-only query command — `thm`, `term`, `prop`, `typ`, `prf`, `find_theorems`, `find_consts`, `find_*`, any `print_*` (guarded server-side; ML/IO rejected). Returns only the query's own output; runs before the file's final `end` (or after the last command if there is none), so facts of a closed `context`/locale need their qualified name |
 | `isabelle_local_facts(file_path)` / `isabelle_global_facts(file_path, limit?)` | Proof-context vs theory-level facts |
 | `isabelle_hover_info(file_path, line, column)` | Entity kind + type/statement |
 | `isabelle_definition(file_path, line, column)` | Def positions: file targets (heap/distribution sources) or in-node line ranges (entities defined in the file itself) |

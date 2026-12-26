@@ -221,9 +221,9 @@ async def isabelle_source(file_path: str) -> str:
 
 
 @synced_tool()
-async def isabelle_query(file_path: str, command: str, timeout_s: float = 60) -> str:
-    """Run ONE read-only Isabelle query command against the file's synced state
-    and return its output. Allowed command families (enforced server-side):
+async def isabelle_query(file_path: str, query: str, timeout_s: float = 60) -> str:
+    """Run `query`, ONE read-only Isabelle command (for example `find_theorems "rev (rev _)"`),
+    against the file's synced state and return its output. Allowed command families (enforced server-side):
     thm / term / prop / typ / prf / full_prf, find_theorems / find_consts /
     find_*, and any print_* inspector (print_theorems, print_facts,
     print_statement, print_simpset, ...), plus any command the server's operator
@@ -255,7 +255,7 @@ async def isabelle_query(file_path: str, command: str, timeout_s: float = 60) ->
     limit = max(1.0, min(float(timeout_s), QUERY_MAX_S))
     return _j(await pool.call(
         binding,
-        lambda c, sid: c.diagnostic(sid, command, timeout=limit, lease_id=binding.lease_id)))
+        lambda c, sid: c.diagnostic(sid, query, timeout=limit, lease_id=binding.lease_id)))
 
 
 @synced_tool()
