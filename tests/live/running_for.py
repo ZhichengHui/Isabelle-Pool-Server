@@ -18,7 +18,7 @@ os.environ["ISABELLE_MCP_LSP_LOAD_TIMEOUT"] = "3"
 from mcp_servers.lsp import app  # noqa: E402  (after the settings)
 
 LOOP_ML = "let fun loop () = (Time.sleep (seconds 0.1); loop ()) in loop () end"
-# steps of a proof script, which run one after the other (the prover runs the tactic twice: 2 s)
+# steps of a proof script, which run one after the other (each took about 2 s in the live run)
 STEP = "  apply (tactic \\<open>fn st => (Time.sleep (seconds 1.0); Seq.single st)\\<close>)\n"
 ROW = 'lemma "True"\n' + STEP * 25 + "  by simp\n"
 LOOP = f"  apply (tactic \\<open>fn _ => {LOOP_ML}\\<close>)\n"
