@@ -167,8 +167,21 @@ def test_every_error_line_from_the_first_on():
 
 def test_a_prover_that_ended_without_a_message_is_said_so():
     text = heap_build_log.failure(NOISE + "H: theory H.A\nH FAILED\nlast words\n", 137, "/log")
-    assert "without an error message" in text and "last words" in text and "return code 137" in text
+    assert "without an error message" in text and "last words" in text and "return code 137 (a process was killed" in text
     assert "processor" not in text
+
+
+def test_the_theory_named_is_one_that_is_not_finished():
+    log = "H: theory H.A\nH: theory H.B\nH: theory H.A 50%\nH: theory H.A 100% (0.188s cumulated time)\n"
+    assert heap_build_log.theory(log) == "H.B" and heap_build_log.theory("Building H ...") is None
+
+
+def test_a_long_command_is_reported_once():
+    log = "H: theory H.B\n" + "".join(
+        f'H: command "by" running for {t}.019s (line 2 of theory "H.B")\n' for t in range(20, 900, 2))
+    assert heap_build_log.tail(log).count("running for") == 1
+    assert heap_build_log.running(log) == 'command "by" running for 898.019s (line 2 of theory "H.B")'
+    assert heap_build_log.running(log + "H: theory H.C\n") is None
 
 
 # ------------------------------------------------------------------ P7 a, b

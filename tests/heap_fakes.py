@@ -45,7 +45,8 @@ class FakeProc:
         self._rc, self._delay, self._finish = returncode, delay, finish
 
     async def wait(self):
-        await asyncio.sleep(self._delay)
+        delay, self._delay = self._delay, 0  # a second wait comes after the process was stopped
+        await asyncio.sleep(delay)
         if self.returncode is None and self._finish is not None:
             self._finish()
         self.returncode = self._rc

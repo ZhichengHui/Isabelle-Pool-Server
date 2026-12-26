@@ -448,7 +448,7 @@ async def isabelle_build_heap(
     this call returns within a minute with `state`: building | queued (call it
     again with the same arguments to go on waiting for the SAME build; nothing
     is started twice), built, or failed (`error`: every error line). While it
-    runs: `elapsed_s`, the `theory` started last, `build_log_tail`,
+    runs: `elapsed_s`, the `theory` it works on, `build_log_tail`,
     `time_limit_s`. isabelle_cancel_build stops it. Then open files with
     isabelle_open(file_path, task_group=..., heap_session=<name>).
     A session name can belong to one heap only: replace=True takes it from an

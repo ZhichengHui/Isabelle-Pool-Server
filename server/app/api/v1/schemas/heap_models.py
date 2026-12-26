@@ -58,7 +58,7 @@ class HeapEntryResponse(BaseModel):
     status: str = Field(description="One of: queued | building | ready | stale | failed.")
     elapsed_s: Optional[float] = Field(
         default=None, description="Of a build: seconds so far (queued: in the queue), or in all.")
-    theory: Optional[str] = Field(default=None, description="The theory a running build started last.")
+    theory: Optional[str] = Field(default=None, description="The theory a running build works on.")
     time_limit_s: Optional[float] = Field(default=None, description="The server stops a build after this.")
     changed_files: List[str] = Field(
         default_factory=list,

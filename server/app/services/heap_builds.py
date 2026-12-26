@@ -201,7 +201,7 @@ class HeapBuilds:
             if timed_out:
                 error: Optional[str] = (
                     f"stopped at the server's time limit for builds, {Heap.BUILD_TIMEOUT_S:.0f} s "
-                    f"(ISABELLE_HEAP_POOL_BUILD_TIMEOUT_S); last theory started: "
+                    f"(ISABELLE_HEAP_POOL_BUILD_TIMEOUT_S); it worked on theory "
                     f"{heap_build_log.theory(log)}\n" + heap_build_log.failure(log, rc, str(build.log_path)))
             elif rc != 0:
                 error = heap_build_log.failure(log, rc, str(build.log_path))
@@ -268,7 +268,9 @@ class HeapBuilds:
         out["build_log_tail"] = heap_build_log.tail(log)
         out["theory"] = heap_build_log.theory(log)
         if build.started_at:
-            text = (f"Building for {out['elapsed_s']} s; the theory started last is {out['theory']}. "
+            command = heap_build_log.running(log)
+            text = (f"Building for {out['elapsed_s']} s; it works on theory {out['theory']}"
+                    + (f", {command}. " if command else ". ") +
                     f"The server stops a build after {Heap.BUILD_TIMEOUT_S:.0f} s.")
         else:
             running: List[str] = [f"{b.entry['session_name']} of group {b.entry['task_group']!r}"
