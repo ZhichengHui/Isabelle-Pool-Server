@@ -166,7 +166,9 @@ repo_root/
 │       │   ├── threaded_backend.py # serialises Py4J calls per session on one worker thread
 │       │   ├── memory_monitor.py   # cgroup memory admission
 │       │   ├── heap_pool.py        # verified per-project heaps (isabelle build -b), task-group tenancy;
-│       │   │                       #   heap_builds.py (background builds), heap_freshness.py (staleness), heap_images.py
+│       │   │                       #   heap_builds.py (background builds), heap_freshness.py (staleness), heap_images.py,
+│       │   │                       #   heap_disk.py + heap_files.py (sizes, room for a build, deletion by the group)
+│       │   ├── source_checks.py    # counts files checked from source again unchanged; heap_hint.py words the hint
 │       │   ├── theory_parsing.py   # canonical theory-header parsing (also POST /parse_theory_header)
 │       │   ├── success_checker.py, theory_chunks.py, internal_models.py, unicode_normaliser.py
 │       ├── static/admin.html       # admin console
@@ -202,7 +204,7 @@ The former top-level `mcp_lsp_server/` / `mcp_stepwise_server/` shim packages we
 - **Wall budgets (Bug 15)**: the request `timeout` on `POST .../commands`, `verify_chunk`, `diagnostic` is a JVM wall budget — an expired command is **rolled back** and reported `success=false` with a timeout error; it never keeps running. Read-only queries (goals/facts/state) are overlay queries with their own budgets (`ISABELLE_REPL_*_TIMEOUT`) and never wait on a running command. The Python-side future timeout is request timeout + `ISABELLE_TIMEOUT_BACKEND_GRACE`.
 - **Sledgehammer**: a PIDE overlay on the current goal (`isabelle_pool_server_sledgehammer` Query_Operation); `services/sledgehammer_slots.py` is the one tier-aware counter for interactive sledgehammer calls and `fill_sorries` steps (`ISABELLE_MAX_CONCURRENT_SLEDGEHAMMER` at tier ok, 1 at warning, 0 at critical), so the gateway is not OOM-killed (Bug 6).
 - **Big-step verification**: `BuildVerifier` writes a temporary `ROOT` and runs `isabelle build`; results are cached by SHA256. Endpoint `POST /api/v1/sessions/bigstep` (lease-free).
-- **Heap pool** (`services/heap_pool.py`, routes `heaps.py`): verified per-project heaps built with `isabelle build -b` (launcher from `ISABELLE_HOME`, else `/opt/isabelle`), task-group tenancy, destructive endpoints admin-token gated (Bug 13). Its `STATE_DIR` / `ALLOWED_ROOTS` defaults are container paths — native installs override them (README B7).
+- **Heap pool** (`services/heap_pool.py`, routes `heaps.py`): verified per-project heaps built with `isabelle build -b` (launcher from `ISABELLE_HOME`, else `/opt/isabelle`), task-group tenancy, destructive admin endpoints token gated (Bug 13); `POST /api/v1/heaps/delete` lets a group delete its own unused heap. Its `STATE_DIR` / `ALLOWED_ROOTS` defaults are container paths — native installs override them (README B7).
 - **Checkpoints**: issued ids only; an unknown/invalidated id fails all-or-nothing (Bug 22).
 
 ## Important environment variables
@@ -274,6 +276,7 @@ What the modules guard:
 | `test_input_guards.py`, `test_security_inputs.py` | ML-execution denylist, safe names, heap roots (Bugs 12, 13); the HTTP-layer payload matrix incl. theory-name injection (Bug 23). |
 | `test_checkpoint_restore.py` | Checkpoint ids validated, all-or-nothing restore (Bug 22). |
 | `test_document_sync.py`, `test_readonly_mode_server_prep.py`, `test_theory_parsing.py` | Incremental `load_document` sync, read-only-mode server prep, canonical header parser and its consumers. |
+| `test_source_checks.py`, `test_heap_disk.py`, `test_open_moves.py` | The hint for files checked again; disk space and deletion of heaps; `isabelle_open` on an open file. Live: `tests/live/heap_hints.py`. |
 | `test_heap_pool.py`, `test_heap_builds.py` | Heap pool with a faked `isabelle build` (`heap_fakes.py`): registry and gates; background builds, staleness, names. |
 | `test_mcp_lsp_server.py`, `test_mcp_tools_smoke.py` | LSP pool logic (scratch bracket, single-flight bindings, clean-only reuse — Bugs 17, 19, 20, 21); both MCP servers spawned in-process with their full tool surface and descriptions (Bug 24). |
 | `test_client_paths.py` | The async client hits the server's real routes (httpx MockTransport). |

@@ -39,9 +39,17 @@ server builds no heap on its own: which theories go into a heap is your decision
   what you are working on, not what is final.
 - A file whose open takes more than a minute, or whose start times out, imports large theories
   that no heap contains: put those you will not touch in the next checks into a heap.
-- When a new session checks an imported theory from source again although it has not changed
-  since a session last checked it, the next result says so in `heap_note` and names it. Decide
-  whether you will change it soon; if not, move it into the heap.
+- When theories you import were checked from source again although nothing in them changed, and
+  this took a minute or more, the next result says so in `heap_note`: which files, for the
+  how-manieth time, how many seconds, and the call that opens the file on a heap that has them, or
+  the ROOT and the call that build one. Do that at once: until then every new session checks them
+  again.
+- `isabelle_open` with another `heap_session` or `task_group` moves a file that is open already
+  (`moved` in the answer); no `isabelle_close` is needed before it.
+- Heaps take disk space. `isabelle_heap_status` shows the size of each heap (`size_mb`) and the free
+  space of their volume (`disk`). A rebuild replaces the old files of a heap; a heap you no longer
+  use stays until you delete it with `isabelle_delete_heap`. A build without room is refused, or
+  fails and removes what it wrote; its message names the heaps that could go.
 
 ## Rules
 

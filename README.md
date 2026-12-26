@@ -222,7 +222,7 @@ Isar command, small-step), `GET state` / `subgoals` / `goals` / `source` / `fact
 `PUT document` (replace the whole theory text, incremental sync), positional queries
 (`command_at_line`, `hover`, `definition`, `sledgehammer_at`). Lease-free:
 `POST /api/v1/sessions/bigstep` (whole-theory `isabelle build`),
-`POST /api/v1/parse_theory_header`, `GET /api/v1/heaps/available`. Browse them at `/docs`.
+`POST /api/v1/parse_theory_header`, `GET /api/v1/heaps/available`, `POST /api/v1/heaps/build` / `cancel` / `delete`. Browse them at `/docs`.
 
 ### 3. The Python client
 

@@ -73,7 +73,7 @@ firewall or SSH tunnel, never expose the port publicly.
 Lifecycle:
 | Tool | What it does |
 |---|---|
-| `isabelle_open(file_path, task_group?, heap_session?, label?)` | Bind a file to a session (auto-acquired on first use with defaults if not called; released same-dependency-key sessions are reused warm — every sync resets via load_document, so dirty reuse is safe); heap context chosen here. The acquire passes the file's own header imports as `theories`, so imports beyond `Main` (Complex_Main, `"HOL-Analysis.Derivative"`, …) resolve — see the theories-at-acquire fix |
+| `isabelle_open(file_path, task_group?, heap_session?, label?)` | Bind a file to a session (auto-acquired on first use with defaults if not called; released same-dependency-key sessions are reused warm — every sync resets via load_document, so dirty reuse is safe); heap context chosen here. On a file that is open already, another `task_group` or `heap_session` moves it to a new session there, and `moved` says so; if the new heap cannot be used, the file stays open as it was. The acquire passes the file's own header imports as `theories`, so imports beyond `Main` (Complex_Main, `"HOL-Analysis.Derivative"`, …) resolve — see the theories-at-acquire fix |
 | `isabelle_close(file_path, destroy?)` | Release the session and unbind. With `destroy=true` (or `ISABELLE_MCP_LSP_CLOSE_DESTROYS=true`) the session is torn down immediately instead of released warm — the sanctioned way to free a multi-GB session; reopening the file rebinds transparently |
 | `isabelle_sync(file_path)` | Force a disk→session sync check (normally implicit) |
 
@@ -117,9 +117,16 @@ file session, 2026-11-24).
 Heap pool:
 | Tool | What it does |
 |---|---|
-| `isabelle_build_heap(task_group, project, session_name?, replace?)` | `isabelle build -b` the project's top-level .thy files, or a session of its ROOT, into a verified heap. The build runs in the background: the call answers within a minute with `state` (queued, building, built, failed), elapsed time, the theory it works on and the log tail; the same call again goes on waiting for that build. `error` holds every error line. `replace`: take the session name from an older heap of the group |
+| `isabelle_build_heap(task_group, project, session_name?, replace?)` | `isabelle build -b` the project's top-level .thy files, or a session of its ROOT, into a verified heap. The build runs in the background: the call answers within a minute with `state` (queued, building, built, failed), elapsed time, the theory it works on and the log tail; the same call again goes on waiting for that build. `error` holds every error line. `replace`: take the session name from an older heap of the group. A build without room on the disk is refused before it starts, or fails and leaves nothing behind; the message names the heaps of the group that could be deleted |
 | `isabelle_cancel_build(task_group, project, session_name?)` | Stop a queued or running build with all its processes |
-| `isabelle_heap_status(task_group?, project?, session_name?)` | With group and project: the state, the files changed since the build, the live log of a running build and the full manifest (file digests, ROOT text, fingerprint). Otherwise: pool listing **plus `available_heaps`** — every base session image on disk (HOL-Analysis, distribution heaps, pool-built), so you can see what sessions can start from before naming `heap_session`/`field` anywhere |
+| `isabelle_delete_heap(task_group, project, session_name?)` | Delete a heap of the task group with its image, database and logs. Refused while an open file, another heap or a running build uses it; the answer names them and the call that ends each use |
+| `isabelle_heap_status(task_group?, project?, session_name?)` | With group and project: the state, the files changed since the build, the live log of a running build and the full manifest (file digests, ROOT text, fingerprint). Each heap has `size_mb`, and `disk` is the free space of the volume the heaps are on. Otherwise: pool listing **plus `available_heaps`** — every base session image on disk (HOL-Analysis, distribution heaps, pool-built), so you can see what sessions can start from before naming `heap_session`/`field` anywhere |
+
+`heap_note`: when imported files were checked from source again although nothing in them or in what
+they import changed, for the 2nd time or more and for 60 s or more, the next result names them, with
+the count (over all sessions of the server), the seconds, and the exact call: `isabelle_open` on an
+up-to-date heap of the task group that has them, else the ROOT and `isabelle_build_heap`. One check gives
+one note. Both limits are at the top of `server/app/services/source_checks.py`.
 
 Server endpoints the agent may also want (REST, same server the MCP wraps):
 `GET /api/v1/heaps/available` (the raw `available_heaps` listing) and

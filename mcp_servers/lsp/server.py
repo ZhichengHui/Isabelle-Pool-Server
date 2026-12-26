@@ -42,7 +42,10 @@ then, the result carries still_running with their lines. A file that is not open
 reported failed (error_kind step_timeout, with its line); it is not run again until it or the text \
 before it changes. Replace such a step like a failed one.
 - Heaps: isabelle_build_heap answers within a minute; while its state is building or queued, call it \
-again to go on waiting; isabelle_cancel_build stops it.
+again to go on waiting; isabelle_cancel_build stops it. When imported files were checked again without \
+a change, heap_note names them and the call that ends it: make that call. isabelle_open with another \
+heap_session moves an open file. isabelle_heap_status shows the size of the heaps and the free disk \
+space; isabelle_delete_heap frees the space of a heap that nothing uses.
 - Inspection: isabelle_query (thm, term, find_theorems, ...), local and global facts, definitions, \
 hover information; checkpoints; memory tools (isabelle_memory_status, isabelle_release_idle).
 - Memory limits: a candidate or command that makes the session's ML heap exceed 75% of its limit is \

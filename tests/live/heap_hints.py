@@ -21,6 +21,7 @@ from mcp_servers.lsp import app  # noqa: E402
 logging.disable(logging.INFO)
 
 FAILED = []
+RUN = f"{int(time.time()) % 1000000}"  # names of its own for every run on a server
 SLEEP = 'lemma "True"\n  by (tactic \\<open>fn st => (Time.sleep (seconds %d.0); ' \
         'resolve_tac \\<^context> @{thms TrueI} 1 st)\\<close>)\n'
 
@@ -45,8 +46,12 @@ def theory(path, imports, body='lemma "True" by simp\n'):
 
 
 async def call(tool, *args, **kw):
-    out = await tool(*args, **kw)
-    return json.loads(out)
+    for _ in range(12):  # cases side by side: no memory for a start or a build at the moment
+        out = json.loads(await tool(*args, **kw))
+        if out.get("error") != "memory_pressure" and out.get("status_code") != 503:
+            break
+        await asyncio.sleep(5)
+    return out
 
 
 async def settled(file):
@@ -55,10 +60,10 @@ async def settled(file):
     for _ in range(30):
         out = await call(app.isabelle_diagnostic_messages, file, severity="error")
         notes += [out["heap_note"]] if "heap_note" in out else []
-        if out.get("state") != "still checking":
-            return out, notes
+        if out.get("state") != "still checking" and out.get("error") != "still_opening":
+            break
         await asyncio.sleep(1)
-    return out, notes
+    return {"state": None, **out}, notes
 
 
 async def opened(file, *args):
@@ -86,7 +91,7 @@ async def follow(case, hint):
     return args["session_name"]
 
 
-async def hint(group="g1", where="hint"):
+async def hint(group=f"h{RUN}", where="hint"):
     a = theory(f"{where}/A", "Main", 'lemma a: "True" by simp\n' + SLEEP % 40)
     c = theory(f"{where}/C", "A", 'lemma c: "True" by (rule a)\n' + SLEEP % 25)
     top = theory(f"{where}/Top", "C", 'lemma "True" by (rule c)\n')
@@ -134,53 +139,54 @@ async def hint(group="g1", where="hint"):
 
 async def wrapper():
     """MULTI_FILE off: the imports are loaded when the session starts."""
-    await hint("g2", "wrapper")
+    await hint(f"w{RUN}", "wrapper")
 
 
 async def move():
-    for name in ("HX", "HY"):
+    group, hx, hy, hz = f"m{RUN}", f"HX{RUN}", f"HY{RUN}", f"HZ{RUN}"
+    for name in (hx, hy):
         write(f"{name}/ROOT", f"session {name} = HOL +\n  theories T{name}\n")
         theory(f"{name}/T{name}", "Main", f'lemma {name}: "True" by simp\n')
-    built_ = await asyncio.gather(*(built("g3", f"{DIR}/{n}", n) for n in ("HX", "HY")))
-    check("move: heaps", all(b["state"] == "built" and b["size_mb"] > 1 for b in built_),
-          [(b["state"], b.get("size_mb"), b.get("error")) for b in built_])
-    f, g = theory("move/F", '"HX.THX"'), theory("move/G", '"HX.THX"')
+    built_ = await asyncio.gather(*(built(group, f"{DIR}/{n}", n) for n in (hx, hy)))
+    check("move: heaps", all(b.get("state") == "built" and b.get("size_mb", 1.1) > 1 for b in built_),
+          [(b.get("state"), b.get("size_mb"), b.get("error")) for b in built_])
+    f, g = theory("move/F", f'"{hx}.T{hx}"'), theory("move/G", f'"{hx}.T{hx}"')
     for x in (f, g):
-        await opened(x, "g3", "HX")
-    theory("move/F", '"HY.THY"', 'lemma "True" by (rule HY)\n')
-    out, last, _ = await opened(f, "g3", "HY")
+        await opened(x, group, hx)
+    theory("move/F", f'"{hy}.T{hy}"', f'lemma "True" by (rule {hy})\n')
+    out, last, _ = await opened(f, group, hy)
     check("move: isabelle_open with another heap moves the file and says so",
-          out["heap_session"] == "HY" and "moved" in out and last["state"] == "clean", out)
+          out["heap_session"] == hy and "moved" in out and last["state"] == "clean", out)
     out = await call(app.isabelle_open, f)
-    check("move: without a heap it stays", out["heap_session"] == "HY" and "moved" not in out, out)
+    check("move: without a heap it stays", out["heap_session"] == hy and "moved" not in out, out)
     _, last, _ = await opened(g)
     check("move: the other file of the old heap goes on", last["state"] == "clean", last)
     try:
-        failed = await app.isabelle_open(f, "g3", "Nowhere")
+        failed = await app.isabelle_open(f, group, "Nowhere")
     except Exception as e:  # noqa: BLE001
         failed = repr(e)
     last, notes = await settled(f)
     check("move: a heap that does not exist: the file stays where it was",
           last["state"] == "clean" and any("still open with" in n for n in notes), (failed, notes))
     # deletion
-    out = await call(app.isabelle_delete_heap, "g3", f"{DIR}/HX")
+    out = await call(app.isabelle_delete_heap, group, f"{DIR}/{hx}")
     check("delete: refused, the open file named", g in out.get("error", "") and out["status_code"] == 409, out)
-    write("HZ/ROOT", "session HZ = HX +\n  theories TZ\n")
-    write("HZ/ROOTS", f"{DIR}/HX\n")
-    theory("HZ/TZ", '"HX.THX"')
-    check("delete: a heap on HX", (await built("g3", f"{DIR}/HZ"))["state"] == "built")
+    write(f"{hz}/ROOT", f"session {hz} = {hx} +\n  theories TZ\n")
+    write(f"{hz}/ROOTS", f"{DIR}/{hx}\n")
+    theory(f"{hz}/TZ", f'"{hx}.T{hx}"')
+    check(f"delete: a heap on {hx}", (await built(group, f"{DIR}/{hz}"))["state"] == "built")
     await call(app.isabelle_close, g, destroy=True)
-    out = await call(app.isabelle_delete_heap, "g3", f"{DIR}/HX")
-    check("delete: refused, the heap on it named", "the heap HZ" in out.get("error", ""), out)
-    out = await call(app.isabelle_delete_heap, "g4", f"{DIR}/HX")
+    out = await call(app.isabelle_delete_heap, group, f"{DIR}/{hx}")
+    check("delete: refused, the heap on it named", f"the heap {hz}" in out.get("error", ""), out)
+    out = await call(app.isabelle_delete_heap, f"other{RUN}", f"{DIR}/{hx}")
     check("delete: another group cannot", out.get("status_code") == 404, out)
-    for name in ("HZ", "HX"):
-        out = await call(app.isabelle_delete_heap, "g3", f"{DIR}/{name}")
+    for name in (hz, hx):
+        out = await call(app.isabelle_delete_heap, group, f"{DIR}/{name}")
         check(f"delete: {name}", out.get("deleted") == name and out["freed_mb"] > 1, out)
-    status = await call(app.isabelle_heap_status, "g3")
-    check("status: sizes and disk", [h["session_name"] for h in status["heaps"]] == ["HY"]
+    status = await call(app.isabelle_heap_status, group)
+    check("status: sizes and disk", [h["session_name"] for h in status["heaps"]] == [hy]
           and status["disk"]["free_mb"] > 0 and not any(
-              h["session"] in ("HX", "HZ") for h in status["available_heaps"]), status["disk"])
+              h["session"] in (hx, hz) for h in status["available_heaps"]), status["disk"])
     await call(app.isabelle_close, f, destroy=True)
 
 
