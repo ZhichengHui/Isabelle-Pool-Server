@@ -14,7 +14,7 @@ from server.app.services.verdict import decide
 P = "/p/A.thy"
 REP = {"success": True, "timed_out": False, "proof_open": False, "error": None,
        "commands": [{"line": 4, "kind": "by", "status": "ok"}], "imports": []}
-FACTS = {"commands": 5, "not_ok": [], "ended": True, "without_proof": [], "left_out": [], "changed": [],
+FACTS = {"commands": 5, "header": True, "not_ok": [], "ended": True, "without_proof": [], "left_out": [], "changed": [],
          "unproved": {"total": 0, "theorems": []}}
 HEAP = {"changed": [], "rebuilt": False, "unknown": ""}
 AT = {"file": P, "line": 4, "kind": "sorry"}
@@ -31,6 +31,7 @@ def test_clean_needs_every_fact():
     ({"imports": [{"file": "/p/B.thy", "errors_total": 2}]}, {}, {}, "errors", "2 in imported files"),
     ({"error": "Cannot load theory"}, {}, {}, "errors", "Cannot load theory"),
     ({"success": False}, {}, {}, "errors", "without success"),
+    ({}, {"header": False}, {}, "errors", "imports of /p/A.thy were not loaded"),
     ({"timed_out": True, "commands": [{"line": 4, "kind": "by", "status": "running", "running_for_s": 9}]},
      {}, {}, "still checking", "line 4 `by` for 9 s"),
     ({}, {"not_ok": [{**AT, "status": "running"}]}, {}, "still checking", "being checked again"),

@@ -16,6 +16,7 @@ from mcp_servers.lsp import multi_file
 from mcp_servers.lsp.config import Config
 from mcp_servers.lsp.pool import FileBinding, LspPool
 from mcp_servers.lsp.server import _attach_imported_files
+from server.app.errors import SessionError
 from server.app.services.session import _Isabelle_Session
 
 TEXT = "theory A imports B begin\nlemma True by simp\nend"
@@ -76,7 +77,8 @@ def test_a_text_load_is_not_read_from_disk():
     session, _ = _session(_report(True))
     assert session._file_to_sync(None, True, "/p/A.thy", False) is None
     assert session._file_to_sync(["Main"], True, "/p/A.thy", True) is None
-    assert session._file_to_sync(None, True, None, True) is None
+    with pytest.raises(SessionError, match="file_path"):  # never the text itself without a word
+        session._file_to_sync(None, True, None, True)
 
 
 @pytest.mark.parametrize("from_disk", [True, False])

@@ -70,6 +70,8 @@ object Proof_Facts {
   }
 
   /** The facts as JSON; `synced`: the document has the file's text as it is on disk (File_Sync).
+   *  `header`: false when the file's header was refused, because an import cannot be loaded or has
+   *  errors: the text then stands below an older header, or none;
    *  `loaded`: files that a command read by itself (a text sent by the client has no digests of
    *  them); `not_ok`: commands that are not finished without error; `unproved`: null when a command is
    *  not ok, or when the search did not end within the budget (it goes on from there next time). */
@@ -95,6 +97,8 @@ object Proof_Facts {
 
     JSON.Object(
       "commands" -> commands.length,
+      "header" -> (synced ||
+        version.nodes(file).thy.imports.exists(_._1.theory_base_name == wrapper)),
       "not_ok" -> not_ok.take(File_Sync.MAX_ERRORS).map { case (name, command, status) =>
         at(name, command) + ("status" -> status) },
       "ended" -> commands.lastOption.exists { case (name, command, _) =>

@@ -231,7 +231,14 @@ async def header():
     theory(f"{d}/C", "Main", 'lemma c: "False" by simp\n')
     theory(f"{d}/T", "C", 'lemma "True" by simp\n')
     last, _ = await settled(t)
-    check("header: a wrong import put in", last["state"] not in ("clean", None), last)
+    check("header: a wrong import put in", last["state"] == "errors", last)
+    theory(f"{d}/C", "Main", 'lemma c: "True" by simp\n')
+    await expect("header: that import repaired", t, "clean")
+    theory(f"{d}/C", "Main", 'lemma c: "False" by simp\n')
+    u = theory(f"{d}/U", "C", 'lemma "True" by simp\n')
+    _, last, _ = await opened(u, g)
+    check("header: opened with a wrong import", last["state"] == "errors", last)
+    await call(app.isabelle_close, u, destroy=True)
     await call(app.isabelle_close, t, destroy=True)
 
 

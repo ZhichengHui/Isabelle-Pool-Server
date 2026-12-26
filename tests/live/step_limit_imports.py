@@ -50,7 +50,7 @@ class File:
         t = time.time()
         r = self.http.put(f"/api/v1/sessions/{self.sid}/document", headers=self.headers, json={
             "text": text, "thy_name": name, "report": True, "timeout": timeout,
-            "master_dir": self.dir, "from_disk": True, "keep_on_timeout": True})
+            "master_dir": self.dir, "file_path": os.path.join(self.dir, name + ".thy"), "from_disk": True, "keep_on_timeout": True})
         return r.status_code, r.json(), time.time() - t
 
     def close(self):

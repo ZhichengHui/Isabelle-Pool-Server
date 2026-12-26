@@ -11,6 +11,7 @@ from typing import List, Optional
 
 from server.app.core.config import Timeouts
 from server.app.core.logging import get_logger
+from server.app.errors import SessionError
 
 from .session_reset import reset_for_load
 from .theory_parsing import parse_theory_header
@@ -89,6 +90,8 @@ class FileSyncMixin:
     def _file_to_sync(self, imports: Optional[List[str]], report: bool, file_path: Optional[str],
                       from_disk: bool) -> Optional[str]:
         """The file ``load_document`` syncs from disk; None for a load of the text itself."""
+        if from_disk and not file_path:
+            raise SessionError(error="load_document: from_disk needs file_path, the file to read")
         if not report or imports is not None or not file_path:
             return None
         return file_path if from_disk or file_path == self._synced_file else None

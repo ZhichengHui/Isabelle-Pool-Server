@@ -125,6 +125,9 @@ def decide(rep: Dict[str, Any], facts: Dict[str, Any], heap: Dict[str, Any], pat
     if own or imported or rep.get("error"):
         text = f"The check is finished: {found}." if own or imported else str(rep["error"])
         return ERRORS, f"{text} {stale}".strip()
+    if facts.get("header") is False:
+        return ERRORS, (f"The imports of {path} were not loaded: one of them is missing or has errors. Check "
+                        "the imported files first, then call again.")
     if any(c["status"] in _OPEN for c in not_ok):  # the document went on after the report
         return CHECKING, (f"{_at(not_ok)} is being checked again, because a file changed or another open "
                           "file uses it: call again to continue.")
