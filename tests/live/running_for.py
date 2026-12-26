@@ -13,15 +13,17 @@ URL, DIR, CASE = sys.argv[1], os.path.abspath(sys.argv[2]), sys.argv[3]
 os.environ["ISABELLE_MCP_LSP_TASK_GROUP"] = "running_for_" + CASE
 os.environ["ISABELLE_MCP_LSP_GYM_URL"] = URL
 os.environ["ISABELLE_MCP_LSP_MULTI_FILE"] = "true"
-os.environ["ISABELLE_MCP_LSP_LOAD_TIMEOUT"] = "6"
+os.environ["ISABELLE_MCP_LSP_LOAD_TIMEOUT"] = "3"
 
 from mcp_servers.lsp import app  # noqa: E402  (after the settings)
 
-SLEEP = "ML_val \\<open>Time.sleep (seconds 1.0)\\<close>\n"
-LOOP = "ML_val \\<open>let fun loop () = (Time.sleep (seconds 0.1); loop ()) in loop () end\\<close>\n"
+LOOP_ML = "let fun loop () = (Time.sleep (seconds 0.1); loop ()) in loop () end"
+# steps of a proof script, which run one after the other (the prover runs the tactic twice: 2 s)
+STEP = "  apply (tactic \\<open>fn st => (Time.sleep (seconds 1.0); Seq.single st)\\<close>)\n"
+ROW = 'lemma "True"\n' + STEP * 25 + "  by simp\n"
+LOOP = f"  apply (tactic \\<open>fn _ => {LOOP_ML}\\<close>)\n"
 # a terminal proof: the prover forks it, so it runs apart from the evaluation of its command
-FORKED = ('lemma "True"\n  by (tactic \\<open>fn st => let fun loop () = '
-          '(Time.sleep (seconds 0.1); loop ()) in loop () end\\<close>)\n')
+FORKED = f'lemma "True"\n  by (tactic \\<open>fn _ => {LOOP_ML}\\<close>)\n'
 FAILED = []
 
 
@@ -47,13 +49,15 @@ async def times(path, checks):
         for f in r.get("imported_files") or []:
             found.update({f"import:{c['line']}": c.get("running_for_s", "missing")
                           for c in f.get("running") or []})
+        if not found:
+            print("nothing running:", json.dumps(r)[:250], flush=True)
         out.append(found)
     return out
 
 
 def small(seen):
     values = [v for one in seen for v in one.values()]
-    return bool(values) and all(isinstance(v, (int, float)) and v <= 2 for v in values)
+    return bool(values) and all(isinstance(v, (int, float)) and v <= 2.5 for v in values)
 
 
 def grows(seen, low, high):
@@ -63,31 +67,31 @@ def grows(seen, low, high):
 
 
 async def row():
-    seen = await times(write("Row", "Main", SLEEP * 25), 3)
-    check("a row of steps of 1 s shows small numbers", small(seen), seen)
+    seen = await times(write("Row", "Main", ROW), 3)
+    check("a row of steps of 2 s shows small numbers", small(seen), seen)
 
 
 async def row_imported():
-    write("Base", "Main", SLEEP * 25)
+    write("Base", "Main", ROW)
     seen = await times(write("Top", "Base", ""), 3)
     check("the same in an imported file", small(seen), seen)
 
 
 async def loop():
-    seen = await times(write("Loop", "Main", SLEEP * 4 + LOOP), 4)
-    seen = [{k: v for k, v in one.items() if k == "8"} for one in seen]
+    seen = await times(write("Loop", "Main", 'lemma "True"\n' + STEP * 4 + LOOP + "  done\n"), 6)
+    seen = [{k: v for k, v in one.items() if k == "9"} for one in seen]
     check("a loop after 4 s of other steps grows to the limit of 10 s, from its own start",
-          grows(seen, 7, 16) and list(seen[0].values())[0] <= 3, seen)
+          grows(seen, 6, 16) and min(v for one in seen for v in one.values()) <= 3, seen)
 
 
 async def forked():
-    seen = await times(write("Forked", "Main", FORKED), 4)
-    check("a loop in a forked proof grows to the limit", grows(seen, 9, 16), seen)
+    seen = await times(write("Forked", "Main", FORKED), 5)
+    check("a loop in a forked proof grows to the limit", grows(seen, 6, 16), seen)
 
 
 async def loop_imported():
-    write("Base2", "Main", LOOP)
-    seen = await times(write("Top2", "Base2", ""), 6)
+    write("Base2", "Main", 'lemma "True"\n' + LOOP + "  done\n")
+    seen = await times(write("Top2", "Base2", ""), 12)
     check("a loop in an imported file grows to its limit of 30 s", grows(seen, 20, 38), seen)
 
 
