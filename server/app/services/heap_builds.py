@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 
 QUEUED, BUILDING, READY, STALE, FAILED = "queued", "building", "ready", "stale", "failed"
 ACTIVE = (QUEUED, BUILDING)
-# Isabelle's option for a command prefix of the ML process, here a script that leaves out one step.
+# Isabelle's option for a command prefix of the ML process: a script that leaves out one slow step for small heaps.
 UNSHARED = "process_policy=bash " + shlex.quote(str(Path(__file__).with_name("poly_unshared.sh")))
 Key = Tuple[str, str, str]  # task group, project directory, session name
 
